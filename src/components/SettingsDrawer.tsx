@@ -50,6 +50,7 @@ interface SettingsDrawerProps {
   spotifyConnected: boolean;
   spotifyMode: 'none' | 'server' | 'pkce';
   googleUserLabel: string | null;
+  rememberedGoogleEmail?: string | null;
   googleSigningIn: boolean;
   googleNotice: string | null;
   driveAlbums: GoogleDriveAlbum[];
@@ -88,6 +89,7 @@ export function SettingsDrawer({
   spotifyConnected,
   spotifyMode,
   googleUserLabel,
+  rememberedGoogleEmail,
   googleSigningIn,
   googleNotice,
   driveAlbums,
@@ -923,10 +925,10 @@ export function SettingsDrawer({
                 ) : (
                   <div className="space-y-2.5">
                     <p className="text-xs text-white/55 leading-relaxed">
-                      Select up to 24 photos from Google Photos. Because Google removed album-list
-                      API access, type an album name in the picker search bar to select its photos
-                      quickly—or use <strong>Google Drive Albums</strong> below to select an entire
-                      folder by name.
+                      Select up to 200 photos from Google Photos (first 3 load immediately, the rest
+                      stream in quietly). Type an album name in the picker search bar to find its
+                      photos faster—or use <strong>Google Drive Albums</strong> below to select an
+                      entire folder by name.
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -1213,11 +1215,25 @@ export function SettingsDrawer({
                     </button>
                   </div>
                 ) : (
-                  <GoogleSignInButton
-                    onClick={onGoogleSignIn}
-                    disabled={googleSigningIn}
-                    label={googleSigningIn ? 'Signing in…' : 'Sign in with Google'}
-                  />
+                  <div className="space-y-2">
+                    <GoogleSignInButton
+                      onClick={onGoogleSignIn}
+                      disabled={googleSigningIn}
+                      label={
+                        googleSigningIn
+                          ? 'Signing in…'
+                          : rememberedGoogleEmail
+                            ? `Reconnect ${rememberedGoogleEmail}`
+                            : 'Sign in with Google'
+                      }
+                    />
+                    <p className="text-[11px] text-white/45 leading-relaxed">
+                      For security on static hosting (like Netlify), Google &amp; Spotify access
+                      tokens stay only in memory and clear on page reload. Your Spotify Client ID
+                      stays saved for quick reconnect—or use the iCal link and Spotify Embed player
+                      for permanent zero-login wall displays.
+                    </p>
+                  </div>
                 )}
 
                 {googleNotice && <p className="text-xs text-sky-300">{googleNotice}</p>}

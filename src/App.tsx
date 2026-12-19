@@ -34,6 +34,7 @@ import {
   googleSignIn,
   googleSignOut,
   initGoogleAuth,
+  MAX_GOOGLE_PHOTOS_PICK,
   pollGooglePhotosPickerSession,
   type GoogleDriveAlbum,
   type PhotosPickerErrorKind,
@@ -79,6 +80,7 @@ export default function App() {
 
   // Google Workspace Auth & Data (access token strictly in-memory)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [rememberedGoogleEmail, setRememberedGoogleEmail] = useState<string | null>(null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [googleSigningIn, setGoogleSigningIn] = useState(false);
   const [googleNotice, setGoogleNotice] = useState<string | null>(null);
@@ -96,6 +98,7 @@ export default function App() {
   const photosPollRef = useRef<number | null>(null);
   const activePhotosSessionRef = useRef<string | null>(null);
   const photosLoadingRef = useRef(false);
+  const photosDownloadGenRef = useRef(0);
 
   // Live data states
   const [locating, setLocating] = useState(false);
@@ -164,6 +167,7 @@ export default function App() {
         setGoogleToken(accessToken);
       },
       () => {
+        photosDownloadGenRef.current += 1;
         stopPhotosPolling();
         setGoogleUser(null);
         setGoogleToken(null);
@@ -174,6 +178,9 @@ export default function App() {
         setGooglePhotos([]);
         setGooglePhotosPicking(false);
       },
+      (remembered) => {
+        setRememberedGoogleEmail(remembered?.email || null);
+      },
     );
   }, [stopPhotosPolling, revokeDriveBlobs, revokeGooglePhotoBlobs]);
 
@@ -183,9 +190,12 @@ export default function App() {
     setGooglePhotosNotice(null);
     setGooglePhotosErrorKind(null);
     try {
-      const { user, accessToken } = await googleSignIn();
+      const { user, accessToken } = await googleSignIn(
+        rememberedGoogleEmail ? { loginHint: rememberedGoogleEmail } : undefined,
+      );
       setGoogleUser(user);
       setGoogleToken(accessToken);
+      setRememberedGoogleEmail(user.email || null);
       setGoogleNotice('Connected to Google Calendar, Photos & Drive.');
     } catch (err) {
       console.error('Google Sign-In error:', err);
@@ -193,7 +203,7 @@ export default function App() {
     } finally {
       setGoogleSigningIn(false);
     }
-  }, []);
+  }, [rememberedGoogleEmail]);
 
   const handleGoogleReconsent = useCallback(async () => {
     setGoogleSigningIn(true);
@@ -201,9 +211,13 @@ export default function App() {
     setGooglePhotosNotice(null);
     setGooglePhotosErrorKind(null);
     try {
-      const { user, accessToken } = await googleSignIn({ forceConsent: true });
+      const { user, accessToken } = await googleSignIn({
+        forceConsent: true,
+        loginHint: rememberedGoogleEmail || undefined,
+      });
       setGoogleUser(user);
       setGoogleToken(accessToken);
+      setRememberedGoogleEmail(user.email || null);
       setGoogleNotice('Updated Google permissions.');
       setGooglePhotosNotice('Permissions updated. Click "Pick from Google Photos" again.');
     } catch (err) {
@@ -215,12 +229,14 @@ export default function App() {
     } finally {
       setGoogleSigningIn(false);
     }
-  }, []);
+  }, [rememberedGoogleEmail]);
 
   const handleGoogleSignOut = useCallback(async () => {
+    photosDownloadGenRef.current += 1;
     stopPhotosPolling();
     await googleSignOut();
     setGoogleUser(null);
+    setRememberedGoogleEmail(null);
     setGoogleToken(null);
     setDriveAlbums([]);
     revokeDriveBlobs();
@@ -236,6 +252,7 @@ export default function App() {
   }, [stopPhotosPolling, revokeDriveBlobs, revokeGooglePhotoBlobs]);
 
   const handleClearGooglePhotos = useCallback(() => {
+    photosDownloadGenRef.current += 1;
     stopPhotosPolling();
     revokeGooglePhotoBlobs();
     setGooglePhotos([]);
@@ -244,6 +261,7 @@ export default function App() {
   }, [stopPhotosPolling, revokeGooglePhotoBlobs]);
 
   const handleCancelGooglePhotosPick = useCallback(() => {
+    photosDownloadGenRef.current += 1;
     stopPhotosPolling();
     const sid = activePhotosSessionRef.current;
     activePhotosSessionRef.current = null;
@@ -277,7 +295,7 @@ export default function App() {
       return;
     }
 
-    const created = await createGooglePhotosPickerSession(googleToken);
+    const created = await createGooglePhotosPickerSession(googleToken, MAX_GOOGLE_PHOTOS_PICK);
     if (created.unauthorized) {
       popup.close();
       const msg = created.error || 'Please sign in again to grant Google Photos access.';
@@ -305,7 +323,7 @@ export default function App() {
     popup.location.href = pickerUrl;
 
     setGooglePhotosNotice(
-      'Select up to 24 photos in the Google Photos window and click Done. (Tip: type an album name in Google Photos search to find its photos quickly.)',
+      `Select up to ${MAX_GOOGLE_PHOTOS_PICK} photos in the Google Photos window and click Done.`,
     );
 
     const loadPickedItems = async () => {
@@ -314,7 +332,11 @@ export default function App() {
       stopPhotosPolling();
       setGooglePhotosNotice('Loading selected photos…');
 
-      const itemsRes = await fetchGooglePhotosPickerItems(googleToken, sessionId);
+      const itemsRes = await fetchGooglePhotosPickerItems(
+        googleToken,
+        sessionId,
+        MAX_GOOGLE_PHOTOS_PICK,
+      );
       if (itemsRes.unauthorized) {
         activePhotosSessionRef.current = null;
         photosLoadingRef.current = false;
@@ -344,32 +366,91 @@ export default function App() {
         return;
       }
 
+      const myGen = ++photosDownloadGenRef.current;
+      const items = itemsRes.items.slice(0, MAX_GOOGLE_PHOTOS_PICK);
       const loaded: CustomPhoto[] = [];
       const newUrls: string[] = [];
-      for (const item of itemsRes.items.slice(0, 24)) {
-        const blobUrl = await fetchGooglePhotoBlobUrl(googleToken, item.baseUrl);
+      const compact = settings.legacyMode;
+
+      revokeGooglePhotoBlobs();
+      googlePhotosBlobUrlsRef.current = newUrls;
+
+      // Download the first 3 immediately so the slideshow starts right away
+      const initialCount = Math.min(3, items.length);
+      for (let i = 0; i < initialCount; i++) {
+        if (photosDownloadGenRef.current !== myGen) return;
+        const item = items[i];
+        const blobUrl = await fetchGooglePhotoBlobUrl(googleToken, item.baseUrl, compact);
+        if (photosDownloadGenRef.current !== myGen) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          return;
+        }
         if (blobUrl) {
           newUrls.push(blobUrl);
           loaded.push({ id: item.id, name: item.name, url: blobUrl });
         }
       }
 
-      revokeGooglePhotoBlobs();
-      googlePhotosBlobUrlsRef.current = newUrls;
-      setGooglePhotos(loaded);
-      setGooglePhotosPicking(false);
       activePhotosSessionRef.current = null;
       photosLoadingRef.current = false;
-      deleteGooglePhotosPickerSession(googleToken, sessionId);
+      setGooglePhotosPicking(false);
 
       if (loaded.length > 0) {
+        setGooglePhotos([...loaded]);
         setGooglePhotosErrorKind(null);
-        setGooglePhotosNotice(`Loaded ${loaded.length} ${loaded.length === 1 ? 'photo' : 'photos'} from Google Photos.`);
         setSettings((prev) => {
           const next = { ...prev, wallpaperId: 'google-photos' as const };
           saveSettings(next);
           return next;
         });
+        if (items.length > initialCount) {
+          setGooglePhotosNotice(
+            `Showing ${loaded.length} of ${items.length} photos (loading remaining in background)…`,
+          );
+        } else {
+          setGooglePhotosNotice(
+            `Loaded ${loaded.length} ${loaded.length === 1 ? 'photo' : 'photos'} from Google Photos.`,
+          );
+        }
+      }
+
+      // Download remaining photos gently in background (2 concurrent) so older iPads stay smooth
+      if (items.length > initialCount) {
+        let nextIndex = initialCount;
+        const worker = async () => {
+          while (nextIndex < items.length) {
+            if (photosDownloadGenRef.current !== myGen) return;
+            const idx = nextIndex++;
+            const item = items[idx];
+            const blobUrl = await fetchGooglePhotoBlobUrl(googleToken, item.baseUrl, compact);
+            if (photosDownloadGenRef.current !== myGen) {
+              if (blobUrl) URL.revokeObjectURL(blobUrl);
+              return;
+            }
+            if (blobUrl) {
+              newUrls.push(blobUrl);
+              loaded.push({ id: item.id, name: item.name, url: blobUrl });
+              if (loaded.length % 5 === 0 || loaded.length === items.length) {
+                setGooglePhotos([...loaded]);
+                setGooglePhotosNotice(
+                  `Loading ${loaded.length} of ${items.length} photos from Google Photos…`,
+                );
+              }
+            }
+          }
+        };
+        await Promise.all([worker(), worker()]);
+      }
+
+      if (photosDownloadGenRef.current !== myGen) return;
+      deleteGooglePhotosPickerSession(googleToken, sessionId);
+
+      if (loaded.length > 0) {
+        setGooglePhotos([...loaded]);
+        setGooglePhotosErrorKind(null);
+        setGooglePhotosNotice(
+          `Loaded ${loaded.length} ${loaded.length === 1 ? 'photo' : 'photos'} from Google Photos.`,
+        );
       } else {
         setGooglePhotosErrorKind('other');
         setGooglePhotosNotice('Could not download the selected photos. Please try again.');
@@ -421,7 +502,7 @@ export default function App() {
         pollInFlight = false;
       }
     }, pollIntervalMs);
-  }, [googleToken, stopPhotosPolling, revokeGooglePhotoBlobs]);
+  }, [googleToken, settings.legacyMode, stopPhotosPolling, revokeGooglePhotoBlobs]);
 
   // Persist settings cleanly
   const updateSettings = useCallback((next: DashboardSettings) => {
@@ -1055,6 +1136,7 @@ export default function App() {
         spotifyConnected={spotifyConnected}
         spotifyMode={spotifyMode}
         googleUserLabel={googleUserLabel}
+        rememberedGoogleEmail={rememberedGoogleEmail}
         googleSigningIn={googleSigningIn}
         googleNotice={googleNotice}
         driveAlbums={driveAlbums}

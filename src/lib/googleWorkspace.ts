@@ -40,8 +40,10 @@ export interface GoogleDrivePhotoFile {
 export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void,
+  onRememberedUser?: (user: User | null) => void,
 ): () => void {
   return onAuthStateChanged(auth, (user: User | null) => {
+    onRememberedUser?.(user);
     if (user && cachedAccessToken) {
       onAuthSuccess?.(user, cachedAccessToken);
     } else if (!isSigningIn) {
@@ -84,14 +86,24 @@ export function formatGoogleAuthError(err: unknown): string {
 
 export async function googleSignIn(options?: {
   forceConsent?: boolean;
+  loginHint?: string;
 }): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;
-    const authProvider = options?.forceConsent
+    const useCustom = Boolean(options?.forceConsent || options?.loginHint);
+    const authProvider = useCustom
       ? (() => {
           const p = new GoogleAuthProvider();
           SCOPES.forEach((scope) => p.addScope(scope));
-          p.setCustomParameters({ prompt: 'consent', include_granted_scopes: 'true' });
+          const params: Record<string, string> = {};
+          if (options?.forceConsent) {
+            params['prompt'] = 'consent';
+            params['include_granted_scopes'] = 'true';
+          }
+          if (options?.loginHint) {
+            params['login_hint'] = options.loginHint;
+          }
+          p.setCustomParameters(params);
           return p;
         })()
       : provider;
@@ -371,8 +383,11 @@ async function parseGooglePhotosApiError(res: Response): Promise<{
   };
 }
 
+export const MAX_GOOGLE_PHOTOS_PICK = 200;
+
 export async function createGooglePhotosPickerSession(
   accessToken: string,
+  maxItems: number = MAX_GOOGLE_PHOTOS_PICK,
 ): Promise<{
   session: PhotosPickerSession | null;
   unauthorized: boolean;
@@ -380,6 +395,7 @@ export async function createGooglePhotosPickerSession(
   error?: string;
 }> {
   try {
+    const safeMax = Math.max(1, Math.min(2000, Math.floor(maxItems)));
     const res = await fetch('https://photospicker.googleapis.com/v1/sessions', {
       method: 'POST',
       headers: {
@@ -388,7 +404,7 @@ export async function createGooglePhotosPickerSession(
       },
       body: JSON.stringify({
         pickingConfig: {
-          maxItemCount: '24',
+          maxItemCount: String(safeMax),
         },
       }),
     });
@@ -467,56 +483,70 @@ export async function pollGooglePhotosPickerSession(
 export async function fetchGooglePhotosPickerItems(
   accessToken: string,
   sessionId: string,
+  maxItems: number = MAX_GOOGLE_PHOTOS_PICK,
 ): Promise<{ items: PickedGooglePhoto[]; unauthorized: boolean; error?: string }> {
+  const items: PickedGooglePhoto[] = [];
+  let pageToken: string | undefined;
+
   try {
-    const res = await fetch(
-      `https://photospicker.googleapis.com/v1/mediaItems?sessionId=${encodeURIComponent(sessionId)}&pageSize=50`,
-      {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      },
-    );
-    if (res.status === 401) {
-      clearCachedToken();
-      return { items: [], unauthorized: true, error: 'Google session expired.' };
-    }
-    if (!res.ok) {
-      return { items: [], unauthorized: false, error: 'Could not load selected photos.' };
-    }
-    const data = (await res.json()) as {
-      mediaItems?: Array<{
-        id?: string;
-        type?: string;
-        mediaFile?: {
-          baseUrl?: string;
-          filename?: string;
-          mimeType?: string;
-        };
-      }>;
-    };
-    const items: PickedGooglePhoto[] = [];
-    for (const item of data.mediaItems || []) {
-      const mf = item.mediaFile;
-      if (!item.id || !mf?.baseUrl) continue;
-      if (item.type && item.type !== 'PHOTO') continue;
-      if (mf.mimeType && !mf.mimeType.startsWith('image/')) continue;
-      items.push({
-        id: item.id,
-        name: mf.filename || 'Google Photo',
-        baseUrl: mf.baseUrl,
-      });
-    }
+    do {
+      const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const res = await fetch(
+        `https://photospicker.googleapis.com/v1/mediaItems?sessionId=${encodeURIComponent(sessionId)}&pageSize=100${tokenParam}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+      );
+      if (res.status === 401) {
+        clearCachedToken();
+        return { items: [], unauthorized: true, error: 'Google session expired.' };
+      }
+      if (!res.ok) {
+        return { items: [], unauthorized: false, error: 'Could not load selected photos.' };
+      }
+      const data = (await res.json()) as {
+        nextPageToken?: string;
+        mediaItems?: Array<{
+          id?: string;
+          type?: string;
+          mediaFile?: {
+            baseUrl?: string;
+            filename?: string;
+            mimeType?: string;
+          };
+        }>;
+      };
+      for (const item of data.mediaItems || []) {
+        const mf = item.mediaFile;
+        if (!item.id || !mf?.baseUrl) continue;
+        if (item.type && item.type !== 'PHOTO') continue;
+        if (mf.mimeType && !mf.mimeType.startsWith('image/')) continue;
+        items.push({
+          id: item.id,
+          name: mf.filename || 'Google Photo',
+          baseUrl: mf.baseUrl,
+        });
+        if (items.length >= maxItems) {
+          return { items, unauthorized: false };
+        }
+      }
+      pageToken = data.nextPageToken;
+    } while (pageToken && items.length < maxItems);
+
     return { items, unauthorized: false };
   } catch {
-    return { items: [], unauthorized: false, error: 'Failed to retrieve picked photos.' };
+    return { items, unauthorized: false, error: 'Failed to retrieve picked photos.' };
   }
 }
 
 export async function fetchGooglePhotoBlobUrl(
   accessToken: string,
   baseUrl: string,
+  compact = false,
 ): Promise<string | null> {
   try {
-    const res = await fetch(`${baseUrl}=w1920-h1080`, {
+    const sizeParam = compact ? '=w1280-h720' : '=w1920-h1080';
+    const res = await fetch(`${baseUrl}${sizeParam}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) return null;

@@ -11,11 +11,21 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    build: {
+      minify: 'terser' as const,
+      terserOptions: {
+        safari10: true,
+        ecma: 2015 as const,
+        format: {
+          comments: false,
+        },
+      },
+    },
     plugins: [
       react(),
       tailwindcss(),
       legacy({
-        targets: ['iOS >= 10', 'Safari >= 10'],
+        targets: ['ie >= 11', 'iOS >= 9', 'Safari >= 9'],
         renderLegacyChunks: true,
         modernPolyfills: true,
       }),

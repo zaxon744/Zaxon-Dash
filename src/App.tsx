@@ -94,6 +94,8 @@ export default function App() {
   const [googlePhotosErrorKind, setGooglePhotosErrorKind] = useState<PhotosPickerErrorKind | null>(null);
   const googlePhotosBlobUrlsRef = useRef<string[]>([]);
   const photosPollRef = useRef<number | null>(null);
+  const activePhotosSessionRef = useRef<string | null>(null);
+  const photosLoadingRef = useRef(false);
 
   // Live data states
   const [locating, setLocating] = useState(false);
@@ -241,9 +243,27 @@ export default function App() {
     setGooglePhotosNotice('Google Photos selection cleared.');
   }, [stopPhotosPolling, revokeGooglePhotoBlobs]);
 
+  const handleCancelGooglePhotosPick = useCallback(() => {
+    stopPhotosPolling();
+    const sid = activePhotosSessionRef.current;
+    activePhotosSessionRef.current = null;
+    photosLoadingRef.current = false;
+    setGooglePhotosPicking(false);
+    setGooglePhotosErrorKind(null);
+    setGooglePhotosNotice('Selection cancelled.');
+    if (sid && googleToken) {
+      deleteGooglePhotosPickerSession(googleToken, sid);
+    }
+  }, [googleToken, stopPhotosPolling]);
+
   const handlePickGooglePhotos = useCallback(async () => {
     if (!googleToken) return;
     stopPhotosPolling();
+    if (activePhotosSessionRef.current) {
+      deleteGooglePhotosPickerSession(googleToken, activePhotosSessionRef.current);
+      activePhotosSessionRef.current = null;
+    }
+    photosLoadingRef.current = false;
     setGooglePhotosPicking(true);
     setGooglePhotosErrorKind(null);
     setGooglePhotosNotice('Opening Google Photos Picker…');
@@ -278,27 +298,46 @@ export default function App() {
     }
 
     const sessionId = created.session.id;
-    popup.location.href = `${created.session.pickerUri}/autoclose`;
+    activePhotosSessionRef.current = sessionId;
 
-    setGooglePhotosNotice('Select photos from any album in the Google Photos window…');
+    const basePickerUri = created.session.pickerUri.replace(/\/+$/, '');
+    const pickerUrl = basePickerUri.includes('?') ? basePickerUri : `${basePickerUri}/autoclose`;
+    popup.location.href = pickerUrl;
+
+    setGooglePhotosNotice(
+      'Select up to 24 photos in the Google Photos window and click Done. (Tip: type an album name in Google Photos search to find its photos quickly.)',
+    );
 
     const loadPickedItems = async () => {
+      if (photosLoadingRef.current) return;
+      photosLoadingRef.current = true;
       stopPhotosPolling();
       setGooglePhotosNotice('Loading selected photos…');
+
       const itemsRes = await fetchGooglePhotosPickerItems(googleToken, sessionId);
       if (itemsRes.unauthorized) {
+        activePhotosSessionRef.current = null;
+        photosLoadingRef.current = false;
+        const msg = itemsRes.error || 'Session expired. Please sign in again.';
         setGoogleToken(null);
         setGoogleUser(null);
         setGooglePhotosPicking(false);
-        setGooglePhotosNotice(itemsRes.error || 'Session expired.');
+        setGoogleNotice(msg);
+        setGooglePhotosNotice(msg);
+        setGooglePhotosErrorKind('unauthorized');
         return;
       }
       if (itemsRes.error) {
+        activePhotosSessionRef.current = null;
+        photosLoadingRef.current = false;
         setGooglePhotosPicking(false);
+        setGooglePhotosErrorKind('other');
         setGooglePhotosNotice(itemsRes.error);
         return;
       }
       if (itemsRes.items.length === 0) {
+        activePhotosSessionRef.current = null;
+        photosLoadingRef.current = false;
         setGooglePhotosPicking(false);
         setGooglePhotosNotice('No photos were selected.');
         deleteGooglePhotosPickerSession(googleToken, sessionId);
@@ -307,8 +346,7 @@ export default function App() {
 
       const loaded: CustomPhoto[] = [];
       const newUrls: string[] = [];
-      // Cap at 16 photos for smooth memory usage on older iPads
-      for (const item of itemsRes.items.slice(0, 16)) {
+      for (const item of itemsRes.items.slice(0, 24)) {
         const blobUrl = await fetchGooglePhotoBlobUrl(googleToken, item.baseUrl);
         if (blobUrl) {
           newUrls.push(blobUrl);
@@ -320,9 +358,12 @@ export default function App() {
       googlePhotosBlobUrlsRef.current = newUrls;
       setGooglePhotos(loaded);
       setGooglePhotosPicking(false);
+      activePhotosSessionRef.current = null;
+      photosLoadingRef.current = false;
       deleteGooglePhotosPickerSession(googleToken, sessionId);
 
       if (loaded.length > 0) {
+        setGooglePhotosErrorKind(null);
         setGooglePhotosNotice(`Loaded ${loaded.length} ${loaded.length === 1 ? 'photo' : 'photos'} from Google Photos.`);
         setSettings((prev) => {
           const next = { ...prev, wallpaperId: 'google-photos' as const };
@@ -330,46 +371,56 @@ export default function App() {
           return next;
         });
       } else {
+        setGooglePhotosErrorKind('other');
         setGooglePhotosNotice('Could not download the selected photos. Please try again.');
       }
     };
 
-    let pollCount = 0;
+    const pollIntervalMs = Math.min(10000, Math.max(3000, created.session.pollIntervalMs ?? 4000));
+    const timeoutMs = Math.min(30 * 60 * 1000, Math.max(5 * 60 * 1000, created.session.timeoutMs ?? 15 * 60 * 1000));
+    const startedAt = Date.now();
+    let pollInFlight = false;
+
+    // Do NOT delete the session based on popup.closed — Google Photos sends COOP headers
+    // that can cause popup.closed to falsely report true while the picker is still open.
     photosPollRef.current = window.setInterval(async () => {
-      pollCount++;
-      if (pollCount > 120) {
+      if (pollInFlight || photosLoadingRef.current) return;
+      if (activePhotosSessionRef.current !== sessionId) {
         stopPhotosPolling();
+        return;
+      }
+      if (Date.now() - startedAt > timeoutMs) {
+        stopPhotosPolling();
+        activePhotosSessionRef.current = null;
         setGooglePhotosPicking(false);
-        setGooglePhotosNotice('Picker session timed out. Click to try again.');
+        setGooglePhotosErrorKind('other');
+        setGooglePhotosNotice('Picker session timed out. Click "Pick from Google Photos" to try again.');
         deleteGooglePhotosPickerSession(googleToken, sessionId);
         return;
       }
-      const status = await pollGooglePhotosPickerSession(googleToken, sessionId);
-      if (status.unauthorized) {
-        stopPhotosPolling();
-        setGoogleToken(null);
-        setGoogleUser(null);
-        setGooglePhotosPicking(false);
-        setGooglePhotosNotice('Google session expired. Please sign in again.');
-        return;
-      }
-      if (status.mediaItemsSet) {
-        await loadPickedItems();
-        return;
-      }
-      if (popup.closed) {
-        // Check one final time in case user clicked Done right as popup autoclosed
-        const finalCheck = await pollGooglePhotosPickerSession(googleToken, sessionId);
-        if (finalCheck.mediaItemsSet) {
-          await loadPickedItems();
-        } else {
+      pollInFlight = true;
+      try {
+        const status = await pollGooglePhotosPickerSession(googleToken, sessionId);
+        if (activePhotosSessionRef.current !== sessionId) return;
+        if (status.unauthorized) {
           stopPhotosPolling();
+          activePhotosSessionRef.current = null;
+          const msg = 'Google session expired. Please sign in again.';
+          setGoogleToken(null);
+          setGoogleUser(null);
           setGooglePhotosPicking(false);
-          setGooglePhotosNotice('Selection cancelled.');
-          deleteGooglePhotosPickerSession(googleToken, sessionId);
+          setGoogleNotice(msg);
+          setGooglePhotosNotice(msg);
+          setGooglePhotosErrorKind('unauthorized');
+          return;
         }
+        if (status.mediaItemsSet) {
+          await loadPickedItems();
+        }
+      } finally {
+        pollInFlight = false;
       }
-    }, 2500);
+    }, pollIntervalMs);
   }, [googleToken, stopPhotosPolling, revokeGooglePhotoBlobs]);
 
   // Persist settings cleanly
@@ -1015,6 +1066,7 @@ export default function App() {
         googlePhotosErrorKind={googlePhotosErrorKind}
         onUseCurrentLocation={runAutoLocation}
         onPickGooglePhotos={handlePickGooglePhotos}
+        onCancelGooglePhotosPick={handleCancelGooglePhotosPick}
         onClearGooglePhotos={handleClearGooglePhotos}
         onGoogleSignIn={handleGoogleSignIn}
         onGoogleReconsent={handleGoogleReconsent}

@@ -1,7 +1,12 @@
 import tailwindcss from '@tailwindcss/vite';
+import legacy from '@vitejs/plugin-legacy';
 import react from '@vitejs/plugin-react';
+import postcssCascadeLayers from '@csstools/postcss-cascade-layers';
+import postcssColorMixFunction from '@csstools/postcss-color-mix-function';
+import postcssOklabFunction from '@csstools/postcss-oklab-function';
 import fs from 'fs';
 import path from 'path';
+import postcss from 'postcss';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
@@ -9,6 +14,34 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      legacy({
+        targets: ['iOS >= 10', 'Safari >= 10'],
+        renderLegacyChunks: true,
+        modernPolyfills: true,
+      }),
+      // Post-process emitted Tailwind v4 CSS so older iPad Safari (iOS 10-14)
+      // receives flattened @layer rules plus rgb/rgba fallbacks for oklch & color-mix.
+      {
+        name: 'legacy-css-compat',
+        apply: 'build',
+        async closeBundle(error?: Error): Promise<void> {
+          if (error) return;
+          const assetsDir = path.resolve(__dirname, 'dist/assets');
+          if (!fs.existsSync(assetsDir)) return;
+          const processor = postcss([
+            postcssColorMixFunction({ preserve: true }),
+            postcssOklabFunction({ preserve: true }),
+            postcssCascadeLayers(),
+          ]);
+          const cssFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.css'));
+          for (const file of cssFiles) {
+            const fullPath = path.join(assetsDir, file);
+            const raw = fs.readFileSync(fullPath, 'utf8');
+            const result = await processor.process(raw, { from: fullPath, to: fullPath });
+            fs.writeFileSync(fullPath, result.css, 'utf8');
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

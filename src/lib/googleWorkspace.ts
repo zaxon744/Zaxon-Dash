@@ -275,6 +275,16 @@ export interface PhotosPickerSession {
   id: string;
   pickerUri: string;
   mediaItemsSet?: boolean;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+}
+
+function parseGoogleDurationMs(raw?: string): number | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const match = /^(\d+(?:\.\d+)?)s$/.exec(raw.trim());
+  if (!match) return undefined;
+  const seconds = Number(match[1]);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : undefined;
 }
 
 export interface PickedGooglePhoto {
@@ -376,7 +386,11 @@ export async function createGooglePhotosPickerSession(
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify({
+        pickingConfig: {
+          maxItemCount: '24',
+        },
+      }),
     });
     if (!res.ok) {
       const parsed = await parseGooglePhotosApiError(res);
@@ -391,6 +405,10 @@ export async function createGooglePhotosPickerSession(
       id?: string;
       pickerUri?: string;
       mediaItemsSet?: boolean;
+      pollingConfig?: {
+        pollInterval?: string;
+        timeoutIn?: string;
+      };
     };
     if (!data.id || !data.pickerUri) {
       return {
@@ -405,6 +423,8 @@ export async function createGooglePhotosPickerSession(
         id: data.id,
         pickerUri: data.pickerUri,
         mediaItemsSet: data.mediaItemsSet,
+        pollIntervalMs: parseGoogleDurationMs(data.pollingConfig?.pollInterval),
+        timeoutMs: parseGoogleDurationMs(data.pollingConfig?.timeoutIn),
       },
       unauthorized: false,
     };

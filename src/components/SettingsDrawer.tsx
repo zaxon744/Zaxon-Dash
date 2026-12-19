@@ -61,6 +61,7 @@ interface SettingsDrawerProps {
   googlePhotosErrorKind: PhotosPickerErrorKind | null;
   onUseCurrentLocation: () => void;
   onPickGooglePhotos: () => void;
+  onCancelGooglePhotosPick: () => void;
   onClearGooglePhotos: () => void;
   onGoogleSignIn: () => void;
   onGoogleReconsent: () => void;
@@ -98,6 +99,7 @@ export function SettingsDrawer({
   googlePhotosErrorKind,
   onUseCurrentLocation,
   onPickGooglePhotos,
+  onCancelGooglePhotosPick,
   onClearGooglePhotos,
   onGoogleSignIn,
   onGoogleReconsent,
@@ -921,7 +923,10 @@ export function SettingsDrawer({
                 ) : (
                   <div className="space-y-2.5">
                     <p className="text-xs text-white/55 leading-relaxed">
-                      Opens Google Photos so you can browse any album and select the photos to display.
+                      Select up to 24 photos from Google Photos. Because Google removed album-list
+                      API access, type an album name in the picker search bar to select its photos
+                      quickly—or use <strong>Google Drive Albums</strong> below to select an entire
+                      folder by name.
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -933,7 +938,16 @@ export function SettingsDrawer({
                         <ImagePlus size={14} />
                         {googlePhotosPicking ? 'Waiting for selection…' : 'Pick from Google Photos'}
                       </button>
-                      {googlePhotos.length > 0 && (
+                      {googlePhotosPicking && (
+                        <button
+                          type="button"
+                          onClick={onCancelGooglePhotosPick}
+                          className="px-3 py-2 rounded-md bg-white/10 hover:bg-white/18 text-xs text-white/80 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      {googlePhotos.length > 0 && !googlePhotosPicking && (
                         <button
                           type="button"
                           onClick={onClearGooglePhotos}

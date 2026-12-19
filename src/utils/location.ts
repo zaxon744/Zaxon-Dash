@@ -1,4 +1,4 @@
-import type { CityLocation, WeatherData } from '../types/dashboard';
+import type { CityLocation, WeatherData, WeatherForecastDay } from '../types/dashboard';
 
 export function getDeviceTimezone(): string {
   try {
@@ -146,7 +146,9 @@ export async function fetchWeatherDirect(
   lat: number,
   lon: number,
   unit: 'C' | 'F',
+  days = 1,
 ): Promise<WeatherData> {
+  const safeDays = Math.max(1, Math.min(7, Math.round(days)));
   const tempUnit = unit === 'F' ? 'fahrenheit' : 'celsius';
   const windUnitParam = unit === 'F' ? 'mph' : 'kmh';
   const url =
@@ -154,10 +156,10 @@ export async function fetchWeatherDirect(
     `?latitude=${encodeURIComponent(String(lat))}` +
     `&longitude=${encodeURIComponent(String(lon))}` +
     `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
-    `&daily=temperature_2m_max,temperature_2m_min` +
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min` +
     `&temperature_unit=${tempUnit}` +
     `&wind_speed_unit=${windUnitParam}` +
-    `&timezone=auto&forecast_days=1`;
+    `&timezone=auto&forecast_days=${safeDays}`;
 
   const r = await fetch(url);
   if (!r.ok) {
@@ -174,6 +176,8 @@ export async function fetchWeatherDirect(
       wind_speed_10m?: number;
     };
     daily?: {
+      time?: string[];
+      weather_code?: number[];
       temperature_2m_max?: number[];
       temperature_2m_min?: number[];
     };
@@ -182,6 +186,14 @@ export async function fetchWeatherDirect(
   if (!data.current) {
     throw new Error('Incomplete weather response');
   }
+
+  const times = Array.isArray(data.daily?.time) ? data.daily.time : [];
+  const forecast: WeatherForecastDay[] = times.slice(0, safeDays).map((dateStr, idx) => ({
+    date: dateStr,
+    weatherCode: data.daily?.weather_code?.[idx] ?? 0,
+    high: Math.round(data.daily?.temperature_2m_max?.[idx] ?? data.current?.temperature_2m ?? 0),
+    low: Math.round(data.daily?.temperature_2m_min?.[idx] ?? data.current?.temperature_2m ?? 0),
+  }));
 
   return {
     temperature: Math.round(data.current.temperature_2m ?? 0),
@@ -196,6 +208,7 @@ export async function fetchWeatherDirect(
     unit,
     timezone: data.timezone || getDeviceTimezone(),
     updatedAt: new Date().toISOString(),
+    forecast,
   };
 }
 

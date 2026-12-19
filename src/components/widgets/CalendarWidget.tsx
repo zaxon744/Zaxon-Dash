@@ -6,6 +6,7 @@ interface CalendarWidgetProps {
   config: WidgetConfig;
   globalFontScale: number;
   events: CalendarEventItem[];
+  days?: number;
   connected: boolean;
   sourceLabel?: string;
   loading: boolean;
@@ -30,10 +31,41 @@ function formatEventTime(iso: string, allDay: boolean, clock24h: boolean): strin
   }
 }
 
+function getLocalDayKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1);
+  const day = String(d.getDate());
+  return `${y}-${m.length < 2 ? '0' + m : m}-${day.length < 2 ? '0' + day : day}`;
+}
+
+function formatDayHeading(dayKey: string): string {
+  const parts = dayKey.split('-');
+  if (parts.length !== 3) return dayKey;
+  const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Tomorrow';
+  if (diffDays === -1) return 'Yesterday';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+    }).format(target);
+  } catch {
+    return dayKey;
+  }
+}
+
 export function CalendarWidget({
   config,
   globalFontScale,
   events,
+  days = 1,
   connected,
   sourceLabel,
   loading,
@@ -46,6 +78,25 @@ export function CalendarWidget({
 }: CalendarWidgetProps) {
   const scale = config.fontScale * globalFontScale;
   const isHorizontal = config.orientation === 'horizontal';
+  const safeDays = Math.max(1, Math.round(days));
+  const headingText = safeDays === 1 ? "Today's Calendar" : `Next ${safeDays} Days`;
+
+  const groupedEvents: Array<{ dayKey: string; label: string; items: CalendarEventItem[] }> = [];
+  if (safeDays > 1 && events.length > 0) {
+    const byKey: Record<string, CalendarEventItem[]> = {};
+    const order: string[] = [];
+    for (const ev of events) {
+      const k = getLocalDayKey(ev.start);
+      if (!byKey[k]) {
+        byKey[k] = [];
+        order.push(k);
+      }
+      byKey[k].push(ev);
+    }
+    for (const k of order) {
+      groupedEvents.push({ dayKey: k, label: formatDayHeading(k), items: byKey[k] });
+    }
+  }
 
   return (
     <div className="w-full h-full flex flex-col p-4 overflow-hidden">
@@ -54,7 +105,7 @@ export function CalendarWidget({
           className="font-display font-medium text-white/90 whitespace-nowrap"
           style={{ fontSize: `${Math.max(12, Math.round(15 * scale))}px` }}
         >
-          Today's Calendar
+          {headingText}
         </span>
         {connected && (
           <span
@@ -79,7 +130,7 @@ export function CalendarWidget({
             className="text-white/55 leading-relaxed max-w-xs"
             style={{ fontSize: `${Math.max(11, Math.round(12 * scale))}px` }}
           >
-            Sign in with Google to view today's events and rotate your Google Drive photo albums.
+            Sign in with Google to view your upcoming events and rotate your Google Drive photo albums.
           </p>
           <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
             <GoogleSignInButton
@@ -131,8 +182,67 @@ export function CalendarWidget({
       ) : events.length === 0 ? (
         <div className="flex-1 flex items-center text-white/55">
           <span style={{ fontSize: `${Math.max(12, Math.round(14 * scale))}px` }}>
-            Nothing scheduled for today.
+            {safeDays === 1
+              ? 'Nothing scheduled for today.'
+              : `Nothing scheduled for the next ${safeDays} days.`}
           </span>
+        </div>
+      ) : safeDays > 1 ? (
+        <div className="flex-1 overflow-y-auto settings-scroll pt-2 space-y-3">
+          {groupedEvents.map((group) => (
+            <div key={group.dayKey}>
+              <div
+                className="text-sky-300/90 font-medium pb-1 border-b border-white/8 mb-1"
+                style={{ fontSize: `${Math.max(10, Math.round(11 * scale))}px` }}
+              >
+                {group.label}
+              </div>
+              <ul
+                className={
+                  isHorizontal
+                    ? 'flex flex-row flex-wrap gap-x-6 gap-y-2 content-start'
+                    : 'divide-y divide-white/8'
+                }
+              >
+                {group.items.map((ev) => (
+                  <li
+                    key={ev.id}
+                    className={
+                      isHorizontal
+                        ? 'min-w-[180px] flex-1 max-w-sm py-1'
+                        : 'py-2 flex items-baseline gap-3'
+                    }
+                  >
+                    <span
+                      className="font-mono-tabular text-white/60 whitespace-nowrap shrink-0"
+                      style={{
+                        fontSize: `${Math.max(11, Math.round(12 * scale))}px`,
+                        minWidth: isHorizontal ? undefined : `${Math.round(62 * scale)}px`,
+                      }}
+                    >
+                      {formatEventTime(ev.start, ev.allDay, clock24h)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-white/92 font-medium truncate"
+                        style={{ fontSize: `${Math.max(12, Math.round(14 * scale))}px` }}
+                      >
+                        {ev.title}
+                      </div>
+                      {ev.location && (
+                        <div
+                          className="text-white/50 truncate mt-0.5"
+                          style={{ fontSize: `${Math.max(10, Math.round(11 * scale))}px` }}
+                        >
+                          {ev.location}
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </div>
       ) : (
         <ul

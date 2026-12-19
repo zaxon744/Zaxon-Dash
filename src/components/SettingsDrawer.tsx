@@ -249,7 +249,7 @@ export function SettingsDrawer({
       return;
     }
     onChangeSettings({ ...settings, googleCalendarIcalUrl: trimmed });
-    setCalendarNotice('Calendar link saved. Syncing today’s events…');
+    setCalendarNotice('Calendar link saved. Syncing events…');
     window.setTimeout(() => onRefreshCalendar(), 100);
   };
 
@@ -530,6 +530,44 @@ export function SettingsDrawer({
                         }`}
                       >
                         °{unit}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-1">
+                  <span className="text-sm text-white/75">Weather days</span>
+                  <div className="flex items-center gap-1 p-0.5 bg-white/8 rounded-md">
+                    {[1, 3, 5, 7].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, weatherDays: d })}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer tabular-nums ${
+                          settings.weatherDays === d
+                            ? 'bg-white text-slate-950'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {d}d
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 py-1">
+                  <span className="text-sm text-white/75">Calendar days</span>
+                  <div className="flex items-center gap-1 p-0.5 bg-white/8 rounded-md">
+                    {[1, 3, 5, 7, 14].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, calendarDays: d })}
+                        className={`px-2 py-1 text-xs font-medium rounded transition-colors cursor-pointer tabular-nums ${
+                          settings.calendarDays === d
+                            ? 'bg-white text-slate-950'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {d}d
                       </button>
                     ))}
                   </div>

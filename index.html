@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="theme-color" content="#07090d" />
     <title>Dayboard — Minimalist Ambient Dashboard</title>
     <meta name="description" content="A lightweight DAKboard-style ambient dashboard with customizable widgets, live weather, Google Calendar, pop culture wallpapers, Spotify, and live India & IPL cricket scores." />
@@ -24,6 +25,47 @@
     </div>
     <script>
       (function () {
+        // Older iOS Safari (iOS 10.3) throws TypeError when fetch() receives referrerPolicy.
+        // Firebase Auth v13 always passes referrerPolicy: 'strict-origin-when-cross-origin',
+        // which causes auth/network-request-failed on iPad 4 unless stripped here before boot.
+        try {
+          if (typeof window.fetch === 'function') {
+            var supportsReferrerPolicy = false;
+            try {
+              if (typeof Request !== 'undefined' && 'referrerPolicy' in Request.prototype) {
+                new Request(window.location.href, { referrerPolicy: 'strict-origin-when-cross-origin' });
+                supportsReferrerPolicy = true;
+              }
+            } catch (e) {
+              supportsReferrerPolicy = false;
+            }
+            var nativeAbort = typeof window.AbortController === 'function';
+            if (!supportsReferrerPolicy || !nativeAbort) {
+              var origFetch = window.fetch;
+              window.fetch = function (input, init) {
+                if (init && typeof init === 'object') {
+                  var needsClone =
+                    (!supportsReferrerPolicy && 'referrerPolicy' in init) ||
+                    (!nativeAbort && 'signal' in init);
+                  if (needsClone) {
+                    var cleanInit = {};
+                    for (var key in init) {
+                      if (!Object.prototype.hasOwnProperty.call(init, key)) continue;
+                      if (!supportsReferrerPolicy && key === 'referrerPolicy') continue;
+                      if (!nativeAbort && key === 'signal') continue;
+                      cleanInit[key] = init[key];
+                    }
+                    return origFetch.call(window, input, cleanInit);
+                  }
+                }
+                return origFetch.call(window, input, init);
+              };
+            }
+          }
+        } catch (e) {
+          // Ignore shim errors and keep default fetch
+        }
+
         function showBootError(text) {
           if (window.__dayboard_mounted) return;
           var el = document.getElementById('dayboard-boot-msg');

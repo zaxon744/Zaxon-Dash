@@ -193,6 +193,10 @@ app.post('/api/calendar/ical', async (req, res) => {
     typeof req.body?.tzOffsetMinutes === 'number' && Number.isFinite(req.body.tzOffsetMinutes)
       ? req.body.tzOffsetMinutes
       : undefined;
+  const days =
+    typeof req.body?.days === 'number' && Number.isFinite(req.body.days)
+      ? Math.max(1, Math.min(14, Math.round(req.body.days)))
+      : 1;
 
   if (!isValidGoogleCalendarIcalUrl(url)) {
     res.status(400).json({
@@ -218,7 +222,7 @@ app.post('/api/calendar/ical', async (req, res) => {
       res.status(413).json({ error: 'Calendar feed is too large.' });
       return;
     }
-    const events = parseTodaysEventsFromIcs(text, tzOffsetMinutes);
+    const events = parseTodaysEventsFromIcs(text, tzOffsetMinutes, days);
     res.json({ events, updatedAt: new Date().toISOString() });
   } catch {
     res.status(500).json({ error: 'Unable to fetch calendar feed right now.' });

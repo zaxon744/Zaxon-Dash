@@ -591,6 +591,7 @@ export default function App() {
         settings.location.latitude,
         settings.location.longitude,
         settings.tempUnit,
+        settings.weatherDays,
       );
       setWeather(data);
     } catch {
@@ -598,7 +599,7 @@ export default function App() {
     } finally {
       setWeatherLoading(false);
     }
-  }, [settings.location, settings.tempUnit]);
+  }, [settings.location, settings.tempUnit, settings.weatherDays]);
 
   useEffect(() => {
     fetchWeather();
@@ -606,12 +607,12 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [fetchWeather]);
 
-  // Fetch Today's Calendar (Google API when signed in, else optional iCal link)
+  // Fetch Calendar (Google API when signed in, else optional iCal link)
   const fetchCalendar = useCallback(async () => {
     if (googleToken) {
       setCalendarLoading(true);
       setCalendarError(null);
-      const res = await fetchTodaysGoogleCalendarEvents(googleToken);
+      const res = await fetchTodaysGoogleCalendarEvents(googleToken, settings.calendarDays);
       setCalendarLoading(false);
       if (res.unauthorized) {
         setGoogleToken(null);
@@ -642,6 +643,7 @@ export default function App() {
         body: JSON.stringify({
           url,
           tzOffsetMinutes: new Date().getTimezoneOffset(),
+          days: settings.calendarDays,
         }),
       });
       const contentType = r.headers.get('content-type') || '';
@@ -660,7 +662,7 @@ export default function App() {
     } finally {
       setCalendarLoading(false);
     }
-  }, [googleToken, settings.googleCalendarIcalUrl]);
+  }, [googleToken, settings.googleCalendarIcalUrl, settings.calendarDays]);
 
   useEffect(() => {
     fetchCalendar();
@@ -879,6 +881,7 @@ export default function App() {
   const calendarConnected = Boolean(googleToken || settings.googleCalendarIcalUrl.trim());
   const calendarSourceLabel = googleToken ? 'Google' : settings.googleCalendarIcalUrl.trim() ? 'iCal' : '';
   const googleUserLabel = googleUser ? googleUser.displayName || googleUser.email || 'Google Account' : null;
+  const spotifyPlaying = Boolean(spotifyConnected && nowPlaying?.isPlaying && nowPlaying?.track);
 
   return (
     <div
@@ -950,6 +953,7 @@ export default function App() {
             config={activeLayout.calendar}
             globalFontScale={settings.globalFontScale}
             events={calendarEvents}
+            days={settings.calendarDays}
             connected={calendarConnected}
             sourceLabel={calendarSourceLabel}
             loading={calendarLoading}
@@ -984,13 +988,14 @@ export default function App() {
           selected={selectedWidget === 'spotify'}
           onSelect={setSelectedWidget}
           onUpdate={updateWidget}
+          hiddenWhenEmpty={!spotifyPlaying}
         >
           <SpotifyWidget
             config={activeLayout.spotify}
             globalFontScale={settings.globalFontScale}
             connected={spotifyConnected}
             nowPlaying={nowPlaying}
-            embedUrl={settings.spotifyEmbedUrl}
+            editMode={editMode}
             onControl={handleSpotifyControl}
             onOpenConnections={openConnections}
           />

@@ -54,6 +54,8 @@ export interface DashboardSettings {
   showSeconds: boolean;
   showDate: boolean;
   tempUnit: 'C' | 'F';
+  weatherDays: number; // 1 - 7
+  calendarDays: number; // 1 - 14
   autoLocation: boolean;
   location: CityLocation;
   globalFontScale: number;
@@ -73,6 +75,13 @@ export interface DashboardSettings {
   };
 }
 
+export interface WeatherForecastDay {
+  date: string; // YYYY-MM-DD
+  weatherCode: number;
+  high: number;
+  low: number;
+}
+
 export interface WeatherData {
   temperature: number;
   feelsLike: number;
@@ -86,6 +95,7 @@ export interface WeatherData {
   unit: 'C' | 'F';
   timezone: string;
   updatedAt: string;
+  forecast?: WeatherForecastDay[];
 }
 
 export interface CalendarEventItem {
@@ -130,8 +140,8 @@ export interface SpotifyNowPlaying {
 export const WIDGET_LABELS: Record<WidgetId, string> = {
   clock: 'Clock & Date',
   weather: 'Weather',
-  calendar: "Today's Calendar",
-  spotify: 'Spotify',
+  calendar: 'Calendar',
+  spotify: 'Spotify (When Playing)',
   cricket: 'Live Cricket (India / IPL)',
 };
 
@@ -267,6 +277,8 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   showSeconds: false,
   showDate: true,
   tempUnit: 'C',
+  weatherDays: 1,
+  calendarDays: 1,
   autoLocation: true,
   location: {
     name: '',

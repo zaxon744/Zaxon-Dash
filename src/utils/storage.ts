@@ -64,9 +64,16 @@ export function loadSettings(): DashboardSettings {
             ...(savedLoc || {}),
           };
 
+    const clampInt = (val: unknown, min: number, max: number, fallback: number): number => {
+      if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+      return Math.max(min, Math.min(max, Math.round(val)));
+    };
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      weatherDays: clampInt(parsed.weatherDays, 1, 7, DEFAULT_SETTINGS.weatherDays),
+      calendarDays: clampInt(parsed.calendarDays, 1, 14, DEFAULT_SETTINGS.calendarDays),
       autoLocation,
       location,
       spotifyClientId: typeof parsed.spotifyClientId === 'string' ? parsed.spotifyClientId : '',

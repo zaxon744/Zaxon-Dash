@@ -68,7 +68,12 @@ export function isValidGoogleCalendarIcalUrl(rawUrl: string): boolean {
   }
 }
 
-export function parseTodaysEventsFromIcs(rawIcs: string, timeZoneOffsetMinutes?: number): CalendarEventItem[] {
+export function parseTodaysEventsFromIcs(
+  rawIcs: string,
+  timeZoneOffsetMinutes?: number,
+  days = 1,
+): CalendarEventItem[] {
+  const safeDays = Math.max(1, Math.min(14, Math.round(days)));
   const lines = unfoldIcsLines(rawIcs);
   const events: CalendarEventItem[] = [];
 
@@ -77,13 +82,13 @@ export function parseTodaysEventsFromIcs(rawIcs: string, timeZoneOffsetMinutes?:
     ? timeZoneOffsetMinutes
     : now.getTimezoneOffset();
 
-  // Compute start/end of "today" in the client's local timezone
+  // Compute start/end window in the client's local timezone
   const localNowMs = now.getTime() - tzOffset * 60_000;
   const localDate = new Date(localNowMs);
   const startOfDayUtcMs =
     Date.UTC(localDate.getUTCFullYear(), localDate.getUTCMonth(), localDate.getUTCDate(), 0, 0, 0) +
     tzOffset * 60_000;
-  const endOfDayUtcMs = startOfDayUtcMs + 24 * 60 * 60_000;
+  const endOfDayUtcMs = startOfDayUtcMs + safeDays * 24 * 60 * 60_000;
 
   let current: {
     uid?: string;
@@ -143,5 +148,5 @@ export function parseTodaysEventsFromIcs(rawIcs: string, timeZoneOffsetMinutes?:
     return new Date(a.start).getTime() - new Date(b.start).getTime();
   });
 
-  return events.slice(0, 12);
+  return events.slice(0, Math.min(50, safeDays * 15));
 }

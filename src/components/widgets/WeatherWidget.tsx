@@ -90,6 +90,19 @@ export function WeatherWidget({
   }
 
   const info = describeWeatherCode(weather.weatherCode, weather.isDay);
+  const forecast = weather.forecast && weather.forecast.length > 1 ? weather.forecast : [];
+
+  const formatDayLabel = (dateStr: string, index: number): string => {
+    if (index === 0) return 'Today';
+    const parts = dateStr.split('-');
+    if (parts.length !== 3) return dateStr;
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    try {
+      return new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(d);
+    } catch {
+      return dateStr.slice(5);
+    }
+  };
 
   return (
     <div
@@ -147,6 +160,65 @@ export function WeatherWidget({
           Wind {weather.windSpeed} {weather.windUnit}
         </span>
       </div>
+
+      {forecast.length > 0 && (
+        <div
+          className={`mt-2.5 pt-2 border-t border-white/15 w-full overflow-y-auto settings-scroll ${
+            isVertical
+              ? 'flex flex-col gap-1'
+              : 'flex flex-row flex-wrap gap-x-3.5 gap-y-1.5'
+          }`}
+          style={{
+            justifyContent:
+              isVertical
+                ? undefined
+                : config.align === 'center'
+                  ? 'center'
+                  : config.align === 'right'
+                    ? 'flex-end'
+                    : 'flex-start',
+            fontSize: `${Math.max(10, Math.round(11 * scale))}px`,
+          }}
+        >
+          {forecast.map((day, idx) => {
+            const dayInfo = describeWeatherCode(day.weatherCode, true);
+            if (isVertical) {
+              return (
+                <div
+                  key={day.date}
+                  className="flex items-center justify-between gap-3 w-full text-white/80 tabular-nums"
+                >
+                  <span className="min-w-[40px] text-left text-white/70">
+                    {formatDayLabel(day.date, idx)}
+                  </span>
+                  <WeatherGlyph kind={dayInfo.icon} size={Math.max(13, Math.round(14 * scale))} />
+                  <span className="whitespace-nowrap text-right">
+                    <span className="text-white/95">{day.high}°</span>
+                    <span className="text-white/45"> / {day.low}°</span>
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={day.date}
+                className="flex flex-col items-center gap-0.5 tabular-nums min-w-[38px]"
+              >
+                <span className="text-white/60 leading-none">
+                  {formatDayLabel(day.date, idx)}
+                </span>
+                <div className="my-0.5">
+                  <WeatherGlyph kind={dayInfo.icon} size={Math.max(13, Math.round(15 * scale))} />
+                </div>
+                <span className="leading-none whitespace-nowrap">
+                  <span className="text-white/95">{day.high}°</span>
+                  <span className="text-white/45"> {day.low}°</span>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

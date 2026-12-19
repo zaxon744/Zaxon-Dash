@@ -68,8 +68,13 @@ export function formatGoogleAuthError(err: unknown): string {
       return 'Google sign-in window was closed before finishing.';
     case 'auth/operation-not-allowed':
       return 'Google sign-in is disabled in Firebase Authentication settings.';
-    case 'auth/network-request-failed':
-      return 'Network error while contacting Google. Please check your connection and try again.';
+    case 'auth/network-request-failed': {
+      const detail =
+        authErr?.message && !authErr.message.includes('network-request-failed')
+          ? ` (${authErr.message.slice(0, 140)})`
+          : '';
+      return `Network error while contacting Google. Please check your connection and try again.${detail}`;
+    }
     case 'auth/invalid-api-key':
     case 'auth/app-not-authorized':
       return 'Firebase app configuration is not authorized for this domain.';
@@ -143,18 +148,22 @@ interface GoogleCalendarApiEvent {
 
 export async function fetchTodaysGoogleCalendarEvents(
   accessToken: string,
+  days = 1,
 ): Promise<{ events: CalendarEventItem[]; unauthorized: boolean; error?: string }> {
+  const safeDays = Math.max(1, Math.min(14, Math.round(days)));
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
-  const endOfToday = new Date();
-  endOfToday.setHours(23, 59, 59, 999);
+  const endDate = new Date(startOfToday);
+  endDate.setDate(endDate.getDate() + safeDays - 1);
+  endDate.setHours(23, 59, 59, 999);
 
   const timeMin = encodeURIComponent(startOfToday.toISOString());
-  const timeMax = encodeURIComponent(endOfToday.toISOString());
+  const timeMax = encodeURIComponent(endDate.toISOString());
+  const maxResults = Math.min(50, safeDays * 15);
 
   try {
     const res = await fetch(
-      `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${timeMin}&timeMax=${timeMax}`,
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=${maxResults}&timeMin=${timeMin}&timeMax=${timeMax}`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
       },

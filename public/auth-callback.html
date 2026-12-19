@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Completing sign-in…</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #07090d;
+        color: #f1f5f9;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+      }
+      .card {
+        padding: 24px 28px;
+        max-width: 340px;
+      }
+      h1 {
+        font-size: 16px;
+        font-weight: 500;
+        margin: 0 0 8px;
+      }
+      p {
+        font-size: 13px;
+        color: rgba(241, 245, 249, 0.65);
+        margin: 0;
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1 id="title">Finishing Spotify sign-in…</h1>
+      <p id="message">You can close this window if it doesn't close automatically.</p>
+    </div>
+    <script>
+      (function () {
+        var titleEl = document.getElementById('title');
+        var msgEl = document.getElementById('message');
+        var params = new URLSearchParams(window.location.search);
+        var code = params.get('code');
+        var state = params.get('state');
+        var error = params.get('error');
+        var errorDescription = params.get('error_description');
+
+        function setStatus(title, message) {
+          if (titleEl) titleEl.textContent = title;
+          if (msgEl) msgEl.textContent = message;
+        }
+
+        if (!window.opener || window.opener === window) {
+          setStatus('Sign-in window opened standalone', 'Please return to Dayboard and try connecting again.');
+          return;
+        }
+
+        var targetOrigin = window.location.origin;
+
+        if (error) {
+          window.opener.postMessage(
+            { type: 'OAUTH_AUTH_ERROR', error: errorDescription || error || 'Spotify authorization failed.' },
+            targetOrigin
+          );
+          setStatus('Sign-in cancelled', 'Closing this window…');
+        } else if (code && state) {
+          window.opener.postMessage(
+            { type: 'OAUTH_PKCE_CODE', code: code, state: state },
+            targetOrigin
+          );
+          setStatus('Connected to Spotify', 'Closing this window…');
+        } else {
+          window.opener.postMessage(
+            { type: 'OAUTH_AUTH_ERROR', error: 'Missing authorization code from Spotify.' },
+            targetOrigin
+          );
+          setStatus('Could not finish sign-in', 'Please close this window and try again.');
+        }
+
+        window.setTimeout(function () {
+          try {
+            window.close();
+          } catch (e) {}
+        }, 120);
+      })();
+    </script>
+  </body>
+</html>

@@ -49,6 +49,37 @@ export function initGoogleAuth(
   });
 }
 
+export function formatGoogleAuthError(err: unknown): string {
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  const authErr = err as { code?: string; message?: string } | null;
+  const code = authErr?.code || '';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `This domain (${host}) isn't authorized for Google Sign-In yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/popup-blocked':
+      return `Pop-up was blocked. Please allow pop-ups for ${host} and try again.`;
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in window was closed before finishing.';
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is disabled in Firebase Authentication settings.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Google. Please check your connection and try again.';
+    case 'auth/invalid-api-key':
+    case 'auth/app-not-authorized':
+      return 'Firebase app configuration is not authorized for this domain.';
+    default:
+      if (code) {
+        return `Google sign-in failed (${code}).`;
+      }
+      if (authErr?.message) {
+        return authErr.message;
+      }
+      return 'Sign-in could not be completed. Please allow pop-ups and try again.';
+  }
+}
+
 export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;

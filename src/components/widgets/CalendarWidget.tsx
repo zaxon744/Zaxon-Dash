@@ -12,6 +12,7 @@ interface CalendarWidgetProps {
   error: string | null;
   clock24h: boolean;
   googleSigningIn: boolean;
+  googleNotice?: string | null;
   onGoogleSignIn: () => void;
   onOpenConnections: () => void;
 }
@@ -39,6 +40,7 @@ export function CalendarWidget({
   error,
   clock24h,
   googleSigningIn,
+  googleNotice,
   onGoogleSignIn,
   onOpenConnections,
 }: CalendarWidgetProps) {
@@ -93,6 +95,11 @@ export function CalendarWidget({
               Or use iCal link
             </button>
           </div>
+          {googleNotice && (
+            <p className="text-xs text-rose-300/95 leading-relaxed max-w-sm">
+              {googleNotice}
+            </p>
+          )}
         </div>
       ) : loading && events.length === 0 ? (
         <div className="flex-1 flex flex-col gap-3 pt-3">

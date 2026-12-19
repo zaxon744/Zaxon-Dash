@@ -44,13 +44,32 @@ export function loadSettings(): DashboardSettings {
       };
     }
     const parsed = JSON.parse(raw) as Partial<DashboardSettings>;
+    const savedLoc = parsed.location;
+    const isOldDefaultMumbai =
+      !savedLoc ||
+      (savedLoc.name === 'Mumbai' &&
+        Math.abs((savedLoc.latitude ?? 0) - 19.076) < 0.01 &&
+        Math.abs((savedLoc.longitude ?? 0) - 72.8777) < 0.01);
+
+    const autoLocation =
+      typeof parsed.autoLocation === 'boolean'
+        ? parsed.autoLocation
+        : isOldDefaultMumbai;
+
+    const location =
+      autoLocation && isOldDefaultMumbai
+        ? { ...DEFAULT_SETTINGS.location }
+        : {
+            ...DEFAULT_SETTINGS.location,
+            ...(savedLoc || {}),
+          };
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
-      location: {
-        ...DEFAULT_SETTINGS.location,
-        ...(parsed.location || {}),
-      },
+      autoLocation,
+      location,
+      spotifyClientId: typeof parsed.spotifyClientId === 'string' ? parsed.spotifyClientId : '',
       customPhotos: Array.isArray(parsed.customPhotos) ? parsed.customPhotos : [],
       layouts: {
         landscape: mergeLayout(parsed.layouts?.landscape, DEFAULT_LANDSCAPE_LAYOUT),

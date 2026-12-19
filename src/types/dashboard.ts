@@ -54,6 +54,7 @@ export interface DashboardSettings {
   showSeconds: boolean;
   showDate: boolean;
   tempUnit: 'C' | 'F';
+  autoLocation: boolean;
   location: CityLocation;
   globalFontScale: number;
   legacyMode: boolean; // Optimizes rendering for iPad 4 / iPad Mini 2 (no backdrop blur, lower FPS)
@@ -65,6 +66,7 @@ export interface DashboardSettings {
   googleCalendarIcalUrl: string;
   googleDriveAlbumId: string;
   spotifyEmbedUrl: string;
+  spotifyClientId: string;
   layouts: {
     landscape: Record<WidgetId, WidgetConfig>;
     portrait: Record<WidgetId, WidgetConfig>;
@@ -265,12 +267,13 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   showSeconds: false,
   showDate: true,
   tempUnit: 'C',
+  autoLocation: true,
   location: {
-    name: 'Mumbai',
-    region: 'Maharashtra, India',
-    latitude: 19.076,
-    longitude: 72.8777,
-    timezone: 'Asia/Kolkata',
+    name: '',
+    region: '',
+    latitude: 0,
+    longitude: 0,
+    timezone: '',
   },
   globalFontScale: 1.0,
   legacyMode: false,
@@ -282,6 +285,7 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   googleCalendarIcalUrl: '',
   googleDriveAlbumId: 'all',
   spotifyEmbedUrl: '',
+  spotifyClientId: '',
   layouts: {
     landscape: DEFAULT_LANDSCAPE_LAYOUT,
     portrait: DEFAULT_PORTRAIT_LAYOUT,

@@ -19,6 +19,7 @@ interface WeatherWidgetProps {
   location: CityLocation;
   weather: WeatherData | null;
   loading: boolean;
+  locating?: boolean;
   error: string | null;
 }
 
@@ -54,6 +55,7 @@ export function WeatherWidget({
   location,
   weather,
   loading,
+  locating = false,
   error,
 }: WeatherWidgetProps) {
   const scale = config.fontScale * globalFontScale;
@@ -66,11 +68,13 @@ export function WeatherWidget({
         ? 'items-end text-right justify-end'
         : 'items-start text-left justify-start';
 
-  if (loading && !weather) {
+  if ((loading || locating) && !weather) {
     return (
       <div className={`w-full h-full flex flex-col justify-center ${alignClass} px-3 py-2`}>
         <div className="h-10 w-24 rounded bg-white/10" />
-        <div className="h-3.5 w-32 rounded bg-white/10 mt-2" />
+        <div className="text-xs text-white/50 mt-2">
+          {locating ? 'Detecting location…' : 'Loading weather…'}
+        </div>
       </div>
     );
   }
@@ -79,7 +83,7 @@ export function WeatherWidget({
     return (
       <div className={`w-full h-full flex flex-col justify-center ${alignClass} px-3 py-2 text-white/60`}>
         <span style={{ fontSize: `${Math.max(12, Math.round(14 * scale))}px` }}>
-          {error || 'Weather unavailable'}
+          {error || 'Set a location in Settings'}
         </span>
       </div>
     );
@@ -116,7 +120,7 @@ export function WeatherWidget({
                 : 'flex-start',
         }}
       >
-        <span className="whitespace-nowrap">{location.name}</span>
+        <span className="whitespace-nowrap">{location.name || 'Current Location'}</span>
         <span aria-hidden="true" className="text-white/40">·</span>
         <span className="whitespace-nowrap">{info.label}</span>
       </div>

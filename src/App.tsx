@@ -30,12 +30,19 @@ import {
   fetchGooglePhotoBlobUrl,
   fetchGooglePhotosPickerItems,
   fetchTodaysGoogleCalendarEvents,
+  formatGoogleAuthError,
   googleSignIn,
   googleSignOut,
   initGoogleAuth,
   pollGooglePhotosPickerSession,
   type GoogleDriveAlbum,
 } from './lib/googleWorkspace';
+import {
+  clearSpotifyPkceTokens,
+  fetchSpotifyNowPlayingDirect,
+  hasSpotifyPkceSession,
+  sendSpotifyControlDirect,
+} from './lib/spotifyPkce';
 import {
   WIDGET_LABELS,
   type CalendarEventItem,
@@ -47,6 +54,11 @@ import {
   type WidgetConfig,
   type WidgetId,
 } from './types/dashboard';
+import {
+  detectCurrentLocation,
+  fetchWeatherDirect,
+  hasValidLocation,
+} from './utils/location';
 import { loadSettings, saveSettings } from './utils/storage';
 
 function detectViewportOrientation(): 'landscape' | 'portrait' {
@@ -80,9 +92,9 @@ export default function App() {
   const [googlePhotosNotice, setGooglePhotosNotice] = useState<string | null>(null);
   const googlePhotosBlobUrlsRef = useRef<string[]>([]);
   const photosPollRef = useRef<number | null>(null);
-  const activePickerSessionRef = useRef<string | null>(null);
 
   // Live data states
+  const [locating, setLocating] = useState(false);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
@@ -93,9 +105,11 @@ export default function App() {
 
   const [cricketMatches, setCricketMatches] = useState<LiveCricketMatch[]>([]);
 
+  const [serverSpotifyAvailable, setServerSpotifyAvailable] = useState(false);
   const [spotifyConfigured, setSpotifyConfigured] = useState(false);
-  const [spotifyConnected, setSpotifyConnected] = useState(false);
+  const [spotifyMode, setSpotifyMode] = useState<'none' | 'server' | 'pkce'>('none');
   const [nowPlaying, setNowPlaying] = useState<SpotifyNowPlaying | null>(null);
+  const spotifyConnected = spotifyMode !== 'none';
 
   const activeOrientation: 'landscape' | 'portrait' =
     settings.orientationMode === 'auto' ? viewportOri : settings.orientationMode;
@@ -168,8 +182,9 @@ export default function App() {
       setGoogleUser(user);
       setGoogleToken(accessToken);
       setGoogleNotice('Connected to Google Calendar, Photos & Drive.');
-    } catch {
-      setGoogleNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+    } catch (err) {
+      console.error('Google Sign-In error:', err);
+      setGoogleNotice(formatGoogleAuthError(err));
     } finally {
       setGoogleSigningIn(false);
     }
@@ -230,7 +245,6 @@ export default function App() {
     }
 
     const sessionId = created.session.id;
-    activePickerSessionRef.current = sessionId;
     popup.location.href = `${created.session.pickerUri}/autoclose`;
 
     setGooglePhotosNotice('Select photos from any album in the Google Photos window…');
@@ -273,7 +287,6 @@ export default function App() {
       googlePhotosBlobUrlsRef.current = newUrls;
       setGooglePhotos(loaded);
       setGooglePhotosPicking(false);
-      activePickerSessionRef.current = null;
       deleteGooglePhotosPickerSession(googleToken, sessionId);
 
       if (loaded.length > 0) {
@@ -369,25 +382,58 @@ export default function App() {
     };
   }, []);
 
-  // Fetch Weather (Open-Meteo proxy)
+  // Auto-detect current location on boot when autoLocation is enabled
+  const runAutoLocation = useCallback(async () => {
+    setLocating(true);
+    setWeatherError(null);
+    try {
+      const detected = await detectCurrentLocation();
+      if (detected) {
+        setSettings((prev) => {
+          const next: DashboardSettings = {
+            ...prev,
+            autoLocation: true,
+            location: detected,
+          };
+          saveSettings(next);
+          return next;
+        });
+      } else {
+        setWeatherError('Could not detect location. Search a city in Settings.');
+      }
+    } catch {
+      setWeatherError('Could not detect location. Search a city in Settings.');
+    } finally {
+      setLocating(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (settings.autoLocation) {
+      runAutoLocation();
+    }
+    // Only auto-run on initial mount or when autoLocation is toggled back on
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.autoLocation]);
+
+  // Fetch Weather directly from Open-Meteo (works on both Netlify and AI Studio)
   const fetchWeather = useCallback(async () => {
+    if (!hasValidLocation(settings.location)) return;
     setWeatherLoading(true);
     setWeatherError(null);
     try {
-      const url =
-        `/api/weather?lat=${encodeURIComponent(String(settings.location.latitude))}` +
-        `&lon=${encodeURIComponent(String(settings.location.longitude))}` +
-        `&unit=${settings.tempUnit}`;
-      const r = await fetch(url);
-      if (!r.ok) throw new Error('Weather unavailable');
-      const data = (await r.json()) as WeatherData;
+      const data = await fetchWeatherDirect(
+        settings.location.latitude,
+        settings.location.longitude,
+        settings.tempUnit,
+      );
       setWeather(data);
     } catch {
       setWeatherError('Could not load weather');
     } finally {
       setWeatherLoading(false);
     }
-  }, [settings.location.latitude, settings.location.longitude, settings.tempUnit]);
+  }, [settings.location, settings.tempUnit]);
 
   useEffect(() => {
     fetchWeather();
@@ -433,6 +479,11 @@ export default function App() {
           tzOffsetMinutes: new Date().getTimezoneOffset(),
         }),
       });
+      const contentType = r.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setCalendarError('iCal proxy is unavailable on static hosting. Please use Sign in with Google.');
+        return;
+      }
       const data = (await r.json()) as { events?: CalendarEventItem[]; error?: string };
       if (!r.ok) {
         setCalendarError(data.error || 'Could not load calendar');
@@ -517,7 +568,11 @@ export default function App() {
   const fetchCricket = useCallback(async () => {
     try {
       const r = await fetch('/api/cricket/live');
-      if (!r.ok) return;
+      const contentType = r.headers.get('content-type') || '';
+      if (!r.ok || !contentType.includes('application/json')) {
+        setCricketMatches([]);
+        return;
+      }
       const data = (await r.json()) as { active?: boolean; matches?: LiveCricketMatch[] };
       setCricketMatches(data.active && Array.isArray(data.matches) ? data.matches : []);
     } catch {
@@ -531,17 +586,41 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [fetchCricket]);
 
-  // Spotify status & live playback polling
+  // Spotify status & live playback polling (supports both Express server OAuth and static-host PKCE)
   const refreshSpotifyStatus = useCallback(async () => {
+    if (hasSpotifyPkceSession()) {
+      setSpotifyMode('pkce');
+    }
     try {
       const r = await fetch('/api/spotify/status', { credentials: 'include' });
-      if (!r.ok) return;
+      const contentType = r.headers.get('content-type') || '';
+      if (!r.ok || !contentType.includes('application/json')) {
+        setServerSpotifyAvailable(false);
+        setSpotifyConfigured(false);
+        if (!hasSpotifyPkceSession()) {
+          setSpotifyMode('none');
+          setNowPlaying(null);
+        }
+        return;
+      }
+      setServerSpotifyAvailable(true);
       const data = (await r.json()) as { configured?: boolean; connected?: boolean };
       setSpotifyConfigured(Boolean(data.configured));
-      setSpotifyConnected(Boolean(data.connected));
-      if (!data.connected) setNowPlaying(null);
+      if (data.connected) {
+        setSpotifyMode('server');
+      } else if (hasSpotifyPkceSession()) {
+        setSpotifyMode('pkce');
+      } else {
+        setSpotifyMode('none');
+        setNowPlaying(null);
+      }
     } catch {
-      // Ignore transient errors
+      setServerSpotifyAvailable(false);
+      setSpotifyConfigured(false);
+      if (!hasSpotifyPkceSession()) {
+        setSpotifyMode('none');
+        setNowPlaying(null);
+      }
     }
   }, []);
 
@@ -550,16 +629,27 @@ export default function App() {
   }, [refreshSpotifyStatus]);
 
   useEffect(() => {
-    if (!spotifyConnected) return;
+    if (spotifyMode === 'none') return;
     const poll = async () => {
-      try {
-        const r = await fetch('/api/spotify/now-playing', { credentials: 'include' });
-        if (r.status === 401) {
-          setSpotifyConnected(false);
+      if (spotifyMode === 'pkce') {
+        const res = await fetchSpotifyNowPlayingDirect();
+        if (res.unauthorized) {
+          setSpotifyMode('none');
           setNowPlaying(null);
           return;
         }
-        if (r.ok) {
+        if (res.data) setNowPlaying(res.data);
+        return;
+      }
+      try {
+        const r = await fetch('/api/spotify/now-playing', { credentials: 'include' });
+        if (r.status === 401) {
+          setSpotifyMode('none');
+          setNowPlaying(null);
+          return;
+        }
+        const contentType = r.headers.get('content-type') || '';
+        if (r.ok && contentType.includes('application/json')) {
           const data = (await r.json()) as SpotifyNowPlaying;
           setNowPlaying(data);
         }
@@ -570,9 +660,17 @@ export default function App() {
     poll();
     const timer = window.setInterval(poll, 12 * 1000);
     return () => window.clearInterval(timer);
-  }, [spotifyConnected]);
+  }, [spotifyMode]);
 
   const handleSpotifyControl = async (action: 'play' | 'pause' | 'next' | 'previous') => {
+    if (spotifyMode === 'pkce') {
+      await sendSpotifyControlDirect(action);
+      window.setTimeout(async () => {
+        const res = await fetchSpotifyNowPlayingDirect();
+        if (res.data) setNowPlaying(res.data);
+      }, 450);
+      return;
+    }
     try {
       await fetch('/api/spotify/control', {
         method: 'POST',
@@ -582,12 +680,25 @@ export default function App() {
       });
       window.setTimeout(async () => {
         const r = await fetch('/api/spotify/now-playing', { credentials: 'include' });
-        if (r.ok) setNowPlaying((await r.json()) as SpotifyNowPlaying);
+        const contentType = r.headers.get('content-type') || '';
+        if (r.ok && contentType.includes('application/json')) {
+          setNowPlaying((await r.json()) as SpotifyNowPlaying);
+        }
       }, 450);
     } catch {
       // Ignore control errors
     }
   };
+
+  const handleSpotifyPkceConnected = useCallback(() => {
+    setSpotifyMode('pkce');
+  }, []);
+
+  const handleSpotifyPkceDisconnected = useCallback(() => {
+    clearSpotifyPkceTokens();
+    setSpotifyMode('none');
+    setNowPlaying(null);
+  }, []);
 
   const openConnections = () => {
     setSettingsTab('connections');
@@ -641,7 +752,7 @@ export default function App() {
             clock24h={settings.clock24h}
             showSeconds={settings.showSeconds}
             showDate={settings.showDate}
-            timezone={settings.location.timezone || undefined}
+            timezone={settings.autoLocation ? undefined : settings.location.timezone || undefined}
           />
         </DraggableWidget>
 
@@ -658,6 +769,7 @@ export default function App() {
             location={settings.location}
             weather={weather}
             loading={weatherLoading}
+            locating={locating}
             error={weatherError}
           />
         </DraggableWidget>
@@ -679,6 +791,7 @@ export default function App() {
             error={calendarError}
             clock24h={settings.clock24h}
             googleSigningIn={googleSigningIn}
+            googleNotice={googleNotice}
             onGoogleSignIn={handleGoogleSignIn}
             onOpenConnections={openConnections}
           />
@@ -852,8 +965,11 @@ export default function App() {
         initialTab={settingsTab}
         activeOrientation={activeOrientation}
         settings={settings}
+        locating={locating}
+        serverSpotifyAvailable={serverSpotifyAvailable}
         spotifyConfigured={spotifyConfigured}
         spotifyConnected={spotifyConnected}
+        spotifyMode={spotifyMode}
         googleUserLabel={googleUserLabel}
         googleSigningIn={googleSigningIn}
         googleNotice={googleNotice}
@@ -863,6 +979,7 @@ export default function App() {
         googlePhotos={googlePhotos}
         googlePhotosPicking={googlePhotosPicking}
         googlePhotosNotice={googlePhotosNotice}
+        onUseCurrentLocation={runAutoLocation}
         onPickGooglePhotos={handlePickGooglePhotos}
         onClearGooglePhotos={handleClearGooglePhotos}
         onGoogleSignIn={handleGoogleSignIn}
@@ -873,6 +990,8 @@ export default function App() {
         onUpdateWidget={updateWidget}
         onEnterEditMode={() => setEditMode(true)}
         onSpotifyStatusChanged={refreshSpotifyStatus}
+        onSpotifyPkceConnected={handleSpotifyPkceConnected}
+        onSpotifyPkceDisconnected={handleSpotifyPkceDisconnected}
         onRefreshCalendar={fetchCalendar}
       />
     </div>

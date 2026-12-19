@@ -28,6 +28,13 @@ import {
   type WidgetConfig,
   type WidgetId,
 } from '../types/dashboard';
+import {
+  buildSpotifyPkceAuthUrl,
+  clearSpotifyPkcePending,
+  exchangeSpotifyPkceCode,
+  getSpotifyPkceRedirectUri,
+} from '../lib/spotifyPkce';
+import { searchCitiesDirect } from '../utils/location';
 import { extractSpotifyEmbedUrl } from '../utils/storage';
 
 export type SettingsTab = 'general' | 'layout' | 'wallpapers' | 'connections';
@@ -37,8 +44,11 @@ interface SettingsDrawerProps {
   initialTab: SettingsTab;
   activeOrientation: 'landscape' | 'portrait';
   settings: DashboardSettings;
+  locating: boolean;
+  serverSpotifyAvailable: boolean;
   spotifyConfigured: boolean;
   spotifyConnected: boolean;
+  spotifyMode: 'none' | 'server' | 'pkce';
   googleUserLabel: string | null;
   googleSigningIn: boolean;
   googleNotice: string | null;
@@ -48,6 +58,7 @@ interface SettingsDrawerProps {
   googlePhotos: CustomPhoto[];
   googlePhotosPicking: boolean;
   googlePhotosNotice: string | null;
+  onUseCurrentLocation: () => void;
   onPickGooglePhotos: () => void;
   onClearGooglePhotos: () => void;
   onGoogleSignIn: () => void;
@@ -58,6 +69,8 @@ interface SettingsDrawerProps {
   onUpdateWidget: (id: WidgetId, patch: Partial<WidgetConfig>) => void;
   onEnterEditMode: () => void;
   onSpotifyStatusChanged: () => void;
+  onSpotifyPkceConnected: () => void;
+  onSpotifyPkceDisconnected: () => void;
   onRefreshCalendar: () => void;
 }
 
@@ -66,8 +79,11 @@ export function SettingsDrawer({
   initialTab,
   activeOrientation,
   settings,
+  locating,
+  serverSpotifyAvailable,
   spotifyConfigured,
   spotifyConnected,
+  spotifyMode,
   googleUserLabel,
   googleSigningIn,
   googleNotice,
@@ -77,6 +93,7 @@ export function SettingsDrawer({
   googlePhotos,
   googlePhotosPicking,
   googlePhotosNotice,
+  onUseCurrentLocation,
   onPickGooglePhotos,
   onClearGooglePhotos,
   onGoogleSignIn,
@@ -87,6 +104,8 @@ export function SettingsDrawer({
   onUpdateWidget,
   onEnterEditMode,
   onSpotifyStatusChanged,
+  onSpotifyPkceConnected,
+  onSpotifyPkceDisconnected,
   onRefreshCalendar,
 }: SettingsDrawerProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -97,6 +116,7 @@ export function SettingsDrawer({
   const [calendarDraft, setCalendarDraft] = useState(settings.googleCalendarIcalUrl);
   const [calendarNotice, setCalendarNotice] = useState<string | null>(null);
   const [spotifyDraft, setSpotifyDraft] = useState(settings.spotifyEmbedUrl);
+  const [spotifyClientIdDraft, setSpotifyClientIdDraft] = useState(settings.spotifyClientId);
   const [spotifyNotice, setSpotifyNotice] = useState<string | null>(null);
   const [spotifyConnecting, setSpotifyConnecting] = useState(false);
   const [photoUrlDraft, setPhotoUrlDraft] = useState('');
@@ -126,20 +146,41 @@ export function SettingsDrawer({
     setSpotifyDraft(settings.spotifyEmbedUrl);
   }, [settings.spotifyEmbedUrl]);
 
-  // Spotify OAuth popup message listener
   useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
+    setSpotifyClientIdDraft(settings.spotifyClientId);
+  }, [settings.spotifyClientId]);
+
+  // Spotify OAuth popup message listener (supports both server OAuth & public-client PKCE)
+  useEffect(() => {
+    const onMessage = async (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       if (!popupRef.current || event.source !== popupRef.current) return;
+
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         if (pollRef.current !== null) window.clearInterval(pollRef.current);
         popupRef.current = null;
         setSpotifyConnecting(false);
         setSpotifyNotice('Spotify connected.');
         onSpotifyStatusChanged();
+      } else if (
+        event.data?.type === 'OAUTH_PKCE_CODE' &&
+        typeof event.data.code === 'string' &&
+        typeof event.data.state === 'string'
+      ) {
+        if (pollRef.current !== null) window.clearInterval(pollRef.current);
+        popupRef.current = null;
+        const result = await exchangeSpotifyPkceCode(event.data.code, event.data.state);
+        setSpotifyConnecting(false);
+        if (result.ok) {
+          setSpotifyNotice('Spotify connected.');
+          onSpotifyPkceConnected();
+        } else {
+          setSpotifyNotice(result.error || 'Could not finish Spotify sign-in.');
+        }
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         if (pollRef.current !== null) window.clearInterval(pollRef.current);
         popupRef.current = null;
+        clearSpotifyPkcePending();
         setSpotifyConnecting(false);
         setSpotifyNotice(event.data?.error || 'Could not connect Spotify.');
       }
@@ -149,7 +190,7 @@ export function SettingsDrawer({
       window.removeEventListener('message', onMessage);
       if (pollRef.current !== null) window.clearInterval(pollRef.current);
     };
-  }, [onSpotifyStatusChanged]);
+  }, [onSpotifyStatusChanged, onSpotifyPkceConnected]);
 
   if (!open) return null;
 
@@ -161,18 +202,15 @@ export function SettingsDrawer({
     if (q.length < 2) return;
     setSearchingCity(true);
     try {
-      const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-      if (r.ok) {
-        const data = (await r.json()) as { results?: CityLocation[] };
-        setCityResults(data.results || []);
-      }
+      const results = await searchCitiesDirect(q);
+      setCityResults(results);
     } finally {
       setSearchingCity(false);
     }
   };
 
   const handleSelectCity = (loc: CityLocation) => {
-    onChangeSettings({ ...settings, location: loc });
+    onChangeSettings({ ...settings, autoLocation: false, location: loc });
     setCityResults([]);
     setCityQuery('');
   };
@@ -227,35 +265,96 @@ export function SettingsDrawer({
   const handleConnectSpotify = async () => {
     setSpotifyNotice(null);
     setSpotifyConnecting(true);
-    try {
-      const resp = await fetch('/api/spotify/url', { credentials: 'include' });
-      const data = (await resp.json()) as { url?: string; error?: string };
-      if (!resp.ok || !data.url) {
-        setSpotifyConnecting(false);
-        setSpotifyNotice(data.error || 'Spotify live login is not configured yet.');
-        return;
-      }
-      const popup = window.open(data.url, 'spotify_oauth', 'width=560,height=680');
+
+    // Server-backed OAuth when available & configured (AI Studio Express host)
+    if (spotifyConfigured) {
+      const popup = window.open('about:blank', 'spotify_oauth', 'width=560,height=680');
       if (!popup) {
         setSpotifyConnecting(false);
         setSpotifyNotice('Please allow pop-ups in your browser to connect Spotify.');
         return;
       }
+      try {
+        const resp = await fetch('/api/spotify/url', { credentials: 'include' });
+        const contentType = resp.headers.get('content-type') || '';
+        if (!resp.ok || !contentType.includes('application/json')) {
+          popup.close();
+          setSpotifyConnecting(false);
+          setSpotifyNotice('Server Spotify sign-in is unavailable here. Enter a Spotify Client ID below.');
+          return;
+        }
+        const data = (await resp.json()) as { url?: string; error?: string };
+        if (!data.url) {
+          popup.close();
+          setSpotifyConnecting(false);
+          setSpotifyNotice(data.error || 'Spotify live login is not configured yet.');
+          return;
+        }
+        popup.location.href = data.url;
+        popupRef.current = popup;
+        pollRef.current = window.setInterval(() => {
+          if (!popup.closed) return;
+          if (pollRef.current !== null) window.clearInterval(pollRef.current);
+          popupRef.current = null;
+          setSpotifyConnecting(false);
+          onSpotifyStatusChanged();
+        }, 500);
+      } catch {
+        popup.close();
+        setSpotifyConnecting(false);
+        setSpotifyNotice('Unable to start Spotify sign-in right now.');
+      }
+      return;
+    }
+
+    // Secret-free Public-Client PKCE OAuth (works on Netlify and static hosting)
+    const clientId = spotifyClientIdDraft.trim();
+    if (!clientId) {
+      setSpotifyConnecting(false);
+      setSpotifyNotice(
+        'Enter your Spotify Client ID below (no secret needed), or paste a Spotify playlist link above.',
+      );
+      return;
+    }
+
+    // Open popup synchronously inside user click so iPad Safari allows it
+    const popup = window.open('about:blank', 'spotify_oauth', 'width=560,height=680');
+    if (!popup) {
+      setSpotifyConnecting(false);
+      setSpotifyNotice('Please allow pop-ups in your browser to connect Spotify.');
+      return;
+    }
+
+    try {
+      if (clientId !== settings.spotifyClientId) {
+        onChangeSettings({ ...settings, spotifyClientId: clientId });
+      }
+      const authUrl = await buildSpotifyPkceAuthUrl(clientId);
+      popup.location.href = authUrl;
       popupRef.current = popup;
-      pollRef.current = window.setInterval(async () => {
+      pollRef.current = window.setInterval(() => {
         if (!popup.closed) return;
         if (pollRef.current !== null) window.clearInterval(pollRef.current);
         popupRef.current = null;
+        clearSpotifyPkcePending();
         setSpotifyConnecting(false);
-        onSpotifyStatusChanged();
       }, 500);
-    } catch {
+    } catch (err) {
+      popup.close();
+      clearSpotifyPkcePending();
       setSpotifyConnecting(false);
-      setSpotifyNotice('Unable to start Spotify sign-in right now.');
+      setSpotifyNotice(
+        err instanceof Error ? err.message : 'Unable to start Spotify sign-in right now.',
+      );
     }
   };
 
   const handleDisconnectSpotify = async () => {
+    if (spotifyMode === 'pkce') {
+      onSpotifyPkceDisconnected();
+      setSpotifyNotice('Spotify disconnected.');
+      return;
+    }
     try {
       await fetch('/api/spotify/logout', { method: 'POST', credentials: 'include' });
       onSpotifyStatusChanged();
@@ -430,10 +529,25 @@ export function SettingsDrawer({
               </section>
 
               <section className="space-y-2.5 pt-4 border-t border-white/10">
-                <h3 className="text-sm font-medium text-white/90">Weather Location</h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium text-white/90">Weather &amp; Time Location</h3>
+                  <button
+                    type="button"
+                    onClick={onUseCurrentLocation}
+                    disabled={locating}
+                    className="text-xs text-sky-300 hover:text-sky-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {locating ? 'Locating…' : 'Use Current Location'}
+                  </button>
+                </div>
                 <p className="text-xs text-white/55">
-                  Current: {settings.location.name}
-                  {settings.location.region ? `, ${settings.location.region}` : ''}
+                  Current:{' '}
+                  {settings.location.name
+                    ? `${settings.location.name}${settings.location.region ? `, ${settings.location.region}` : ''}`
+                    : locating
+                      ? 'Detecting current location…'
+                      : 'Not set yet'}
+                  {settings.autoLocation && settings.location.name ? ' (Auto)' : ''}
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -796,6 +910,9 @@ export function SettingsDrawer({
                       disabled={googleSigningIn}
                       label={googleSigningIn ? 'Signing in…' : 'Sign in with Google'}
                     />
+                    {googleNotice && (
+                      <p className="text-xs text-rose-300 leading-relaxed">{googleNotice}</p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -883,6 +1000,9 @@ export function SettingsDrawer({
                       disabled={googleSigningIn}
                       label={googleSigningIn ? 'Signing in…' : 'Sign in with Google'}
                     />
+                    {googleNotice && (
+                      <p className="text-xs text-rose-300 leading-relaxed">{googleNotice}</p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -1143,47 +1263,61 @@ export function SettingsDrawer({
                   <div className="rounded-lg border border-white/10 bg-white/4 p-3 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-white/85">Live Controls Setup</span>
-                      <button
-                        type="button"
-                        onClick={onSpotifyStatusChanged}
-                        className="flex items-center gap-1 text-[11px] text-white/60 hover:text-white cursor-pointer"
-                      >
-                        <RefreshCw size={11} />
-                        Check Status
-                      </button>
+                      {serverSpotifyAvailable && (
+                        <button
+                          type="button"
+                          onClick={onSpotifyStatusChanged}
+                          className="flex items-center gap-1 text-[11px] text-white/60 hover:text-white cursor-pointer"
+                        >
+                          <RefreshCw size={11} />
+                          Check Status
+                        </button>
+                      )}
                     </div>
                     <p className="text-[11px] text-white/55 leading-relaxed">
-                      Add <span className="font-mono-tabular text-white/80">SPOTIFY_CLIENT_ID</span> and{' '}
-                      <span className="font-mono-tabular text-white/80">SPOTIFY_CLIENT_SECRET</span> in{' '}
-                      <strong>Settings → Secrets</strong>, and add this redirect URL in your Spotify app:
+                      Enter your Spotify app's public <strong>Client ID</strong> (no client secret
+                      required) and add the redirect URL below in your Spotify Developer Dashboard:
                     </p>
+                    <input
+                      type="text"
+                      value={spotifyClientIdDraft}
+                      onChange={(e) => {
+                        setSpotifyClientIdDraft(e.target.value);
+                        onChangeSettings({ ...settings, spotifyClientId: e.target.value.trim() });
+                      }}
+                      placeholder="Spotify Client ID (32-character string)"
+                      className="w-full bg-black/35 border border-white/12 rounded px-2.5 py-1.5 text-[11px] font-mono-tabular text-white placeholder-white/35 focus:outline-none focus:border-sky-400"
+                    />
                     <div className="flex items-center gap-2 bg-black/35 border border-white/10 rounded px-2.5 py-1.5">
                       <span className="font-mono-tabular text-[11px] text-white/75 truncate flex-1">
-                        {typeof window !== 'undefined'
-                          ? `${window.location.origin}/auth/callback`
-                          : '/auth/callback'}
+                        {getSpotifyPkceRedirectUri()}
                       </span>
                       <button
                         type="button"
                         aria-label="Copy callback URL"
-                        onClick={() =>
-                          handleCopyText(
-                            'spotify-cb',
-                            typeof window !== 'undefined'
-                              ? `${window.location.origin}/auth/callback`
-                              : '/auth/callback',
-                          )
-                        }
+                        onClick={() => handleCopyText('spotify-cb', getSpotifyPkceRedirectUri())}
                         className="flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {copiedKey === 'spotify-cb' ? <Check size={12} /> : <Copy size={12} />}
                         {copiedKey === 'spotify-cb' ? 'Copied' : 'Copy'}
                       </button>
                     </div>
+                    {serverSpotifyAvailable && (
+                      <p className="text-[11px] text-white/45 leading-relaxed">
+                        Or configure <span className="font-mono-tabular text-white/65">SPOTIFY_CLIENT_ID</span> and{' '}
+                        <span className="font-mono-tabular text-white/65">SPOTIFY_CLIENT_SECRET</span> in
+                        Secrets with callback{' '}
+                        <span className="font-mono-tabular text-white/65">
+                          {typeof window !== 'undefined'
+                            ? `${window.location.origin}/auth/callback`
+                            : '/auth/callback'}
+                        </span>.
+                      </p>
+                    )}
                   </div>
                 )}
 
-                {spotifyNotice && <p className="text-xs text-sky-300">{spotifyNotice}</p>}
+                {spotifyNotice && <p className="text-xs text-sky-300 leading-relaxed">{spotifyNotice}</p>}
               </section>
 
               {/* Live Cricket */}

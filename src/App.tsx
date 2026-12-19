@@ -36,6 +36,7 @@ import {
   initGoogleAuth,
   pollGooglePhotosPickerSession,
   type GoogleDriveAlbum,
+  type PhotosPickerErrorKind,
 } from './lib/googleWorkspace';
 import {
   clearSpotifyPkceTokens,
@@ -90,6 +91,7 @@ export default function App() {
   const [googlePhotos, setGooglePhotos] = useState<CustomPhoto[]>([]);
   const [googlePhotosPicking, setGooglePhotosPicking] = useState(false);
   const [googlePhotosNotice, setGooglePhotosNotice] = useState<string | null>(null);
+  const [googlePhotosErrorKind, setGooglePhotosErrorKind] = useState<PhotosPickerErrorKind | null>(null);
   const googlePhotosBlobUrlsRef = useRef<string[]>([]);
   const photosPollRef = useRef<number | null>(null);
 
@@ -177,6 +179,7 @@ export default function App() {
     setGoogleSigningIn(true);
     setGoogleNotice(null);
     setGooglePhotosNotice(null);
+    setGooglePhotosErrorKind(null);
     try {
       const { user, accessToken } = await googleSignIn();
       setGoogleUser(user);
@@ -185,6 +188,28 @@ export default function App() {
     } catch (err) {
       console.error('Google Sign-In error:', err);
       setGoogleNotice(formatGoogleAuthError(err));
+    } finally {
+      setGoogleSigningIn(false);
+    }
+  }, []);
+
+  const handleGoogleReconsent = useCallback(async () => {
+    setGoogleSigningIn(true);
+    setGoogleNotice(null);
+    setGooglePhotosNotice(null);
+    setGooglePhotosErrorKind(null);
+    try {
+      const { user, accessToken } = await googleSignIn({ forceConsent: true });
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      setGoogleNotice('Updated Google permissions.');
+      setGooglePhotosNotice('Permissions updated. Click "Pick from Google Photos" again.');
+    } catch (err) {
+      console.error('Google Reconsent error:', err);
+      const msg = formatGoogleAuthError(err);
+      setGoogleNotice(msg);
+      setGooglePhotosNotice(msg);
+      setGooglePhotosErrorKind('other');
     } finally {
       setGoogleSigningIn(false);
     }
@@ -202,6 +227,7 @@ export default function App() {
     setGooglePhotos([]);
     setGooglePhotosPicking(false);
     setGooglePhotosNotice(null);
+    setGooglePhotosErrorKind(null);
     setCalendarEvents([]);
     setCalendarError(null);
     setGoogleNotice('Signed out of Google.');
@@ -211,6 +237,7 @@ export default function App() {
     stopPhotosPolling();
     revokeGooglePhotoBlobs();
     setGooglePhotos([]);
+    setGooglePhotosErrorKind(null);
     setGooglePhotosNotice('Google Photos selection cleared.');
   }, [stopPhotosPolling, revokeGooglePhotoBlobs]);
 
@@ -218,12 +245,14 @@ export default function App() {
     if (!googleToken) return;
     stopPhotosPolling();
     setGooglePhotosPicking(true);
+    setGooglePhotosErrorKind(null);
     setGooglePhotosNotice('Opening Google Photos Picker…');
 
     // Open popup synchronously during click gesture so iPad Safari does not block it
     const popup = window.open('about:blank', 'google_photos_picker', 'width=900,height=720');
     if (!popup) {
       setGooglePhotosPicking(false);
+      setGooglePhotosErrorKind('other');
       setGooglePhotosNotice('Pop-up was blocked. Please allow pop-ups for this site and try again.');
       return;
     }
@@ -231,15 +260,19 @@ export default function App() {
     const created = await createGooglePhotosPickerSession(googleToken);
     if (created.unauthorized) {
       popup.close();
+      const msg = created.error || 'Please sign in again to grant Google Photos access.';
       setGoogleToken(null);
       setGoogleUser(null);
       setGooglePhotosPicking(false);
-      setGooglePhotosNotice(created.error || 'Please sign in again to grant Google Photos access.');
+      setGoogleNotice(msg);
+      setGooglePhotosNotice(msg);
+      setGooglePhotosErrorKind('unauthorized');
       return;
     }
     if (!created.session) {
       popup.close();
       setGooglePhotosPicking(false);
+      setGooglePhotosErrorKind(created.errorKind || 'other');
       setGooglePhotosNotice(created.error || 'Could not open Google Photos Picker.');
       return;
     }
@@ -979,10 +1012,12 @@ export default function App() {
         googlePhotos={googlePhotos}
         googlePhotosPicking={googlePhotosPicking}
         googlePhotosNotice={googlePhotosNotice}
+        googlePhotosErrorKind={googlePhotosErrorKind}
         onUseCurrentLocation={runAutoLocation}
         onPickGooglePhotos={handlePickGooglePhotos}
         onClearGooglePhotos={handleClearGooglePhotos}
         onGoogleSignIn={handleGoogleSignIn}
+        onGoogleReconsent={handleGoogleReconsent}
         onGoogleSignOut={handleGoogleSignOut}
         onRefreshDriveAlbums={loadDriveAlbums}
         onClose={() => setSettingsOpen(false)}

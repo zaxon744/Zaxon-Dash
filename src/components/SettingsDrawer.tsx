@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { WALLPAPERS } from '../data/wallpapers';
 import { GoogleSignInButton } from './GoogleSignInButton';
-import type { GoogleDriveAlbum } from '../lib/googleWorkspace';
+import { GOOGLE_PROJECT_ID, type GoogleDriveAlbum, type PhotosPickerErrorKind } from '../lib/googleWorkspace';
 import type { CustomPhoto } from '../types/dashboard';
 import {
   DEFAULT_LANDSCAPE_LAYOUT,
@@ -58,10 +58,12 @@ interface SettingsDrawerProps {
   googlePhotos: CustomPhoto[];
   googlePhotosPicking: boolean;
   googlePhotosNotice: string | null;
+  googlePhotosErrorKind: PhotosPickerErrorKind | null;
   onUseCurrentLocation: () => void;
   onPickGooglePhotos: () => void;
   onClearGooglePhotos: () => void;
   onGoogleSignIn: () => void;
+  onGoogleReconsent: () => void;
   onGoogleSignOut: () => void;
   onRefreshDriveAlbums: () => void;
   onClose: () => void;
@@ -93,10 +95,12 @@ export function SettingsDrawer({
   googlePhotos,
   googlePhotosPicking,
   googlePhotosNotice,
+  googlePhotosErrorKind,
   onUseCurrentLocation,
   onPickGooglePhotos,
   onClearGooglePhotos,
   onGoogleSignIn,
+  onGoogleReconsent,
   onGoogleSignOut,
   onRefreshDriveAlbums,
   onClose,
@@ -940,7 +944,37 @@ export function SettingsDrawer({
                       )}
                     </div>
                     {googlePhotosNotice && (
-                      <p className="text-xs text-sky-300 leading-relaxed">{googlePhotosNotice}</p>
+                      <div className="space-y-2">
+                        <p
+                          className={`text-xs leading-relaxed ${
+                            googlePhotosErrorKind ? 'text-rose-300' : 'text-sky-300'
+                          }`}
+                        >
+                          {googlePhotosNotice}
+                        </p>
+                        {googlePhotosErrorKind === 'api-disabled' && (
+                          <a
+                            href={`https://console.cloud.google.com/apis/library/photospicker.googleapis.com?project=${encodeURIComponent(GOOGLE_PROJECT_ID)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white transition-colors"
+                          >
+                            <ExternalLink size={12} />
+                            Enable Photos Picker API
+                          </a>
+                        )}
+                        {googlePhotosErrorKind === 'missing-scope' && (
+                          <button
+                            type="button"
+                            onClick={onGoogleReconsent}
+                            disabled={googleSigningIn}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw size={12} />
+                            {googleSigningIn ? 'Reconnecting…' : 'Reconnect & Allow Photos'}
+                          </button>
+                        )}
+                      </div>
                     )}
                     {googlePhotos.length > 0 && (
                       <>

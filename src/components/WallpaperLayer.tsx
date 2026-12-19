@@ -252,21 +252,54 @@ export function WallpaperLayer({
       {wallpaperId === 'starfield' && <StarfieldCanvas legacyMode={legacyMode} />}
 
       {wallpaperId === 'tron-grid' && (
-        <div className="absolute top-0 left-0 w-full h-full bg-tron-grid" />
+        <div className="absolute top-0 left-0 w-full h-full bg-[#04070d] overflow-hidden">
+          <div
+            className="absolute left-0 right-0 -top-[56px] bottom-0 wp-tron-scroll"
+          />
+          <div
+            className={`absolute top-0 left-0 w-full h-full ${legacyMode ? '' : 'wp-ambient-glow'}`}
+            style={{
+              background:
+                'radial-gradient(ellipse at 50% 0%, rgba(14, 116, 144, 0.34) 0%, rgba(4, 7, 13, 0) 68%)',
+            }}
+          />
+        </div>
       )}
 
       {wallpaperId === 'outrun-sunset' && (
-        <div className="absolute top-0 left-0 w-full h-full bg-outrun-sunset">
-          <div className="outrun-sun" />
+        <div className="absolute top-0 left-0 w-full h-full bg-outrun-sunset overflow-hidden">
+          <div
+            className={`absolute top-0 left-0 w-full h-full ${legacyMode ? '' : 'wp-ambient-glow'}`}
+            style={{
+              background:
+                'radial-gradient(circle at 50% 56%, rgba(251, 146, 60, 0.24) 0%, rgba(190, 24, 93, 0.14) 38%, rgba(15, 10, 30, 0) 66%)',
+            }}
+          />
+          <div className="outrun-sun wp-outrun-sun-motion" />
+          <div
+            className="absolute left-0 right-0 bottom-0 h-[33%] overflow-hidden"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(12, 9, 24, 0.92) 0%, rgba(6, 4, 11, 0.98) 100%)',
+              borderTop: '1px solid rgba(236, 72, 153, 0.35)',
+            }}
+          >
+            <div className="absolute left-0 right-0 -top-[56px] bottom-0 wp-outrun-grid-scroll opacity-70" />
+          </div>
         </div>
       )}
 
       {wallpaperId === 'obsidian' && (
-        <div className="absolute top-0 left-0 w-full h-full bg-[#07090d]" />
+        <div className="absolute top-0 left-0 w-full h-full bg-[#07090d] overflow-hidden">
+          <div className="absolute -top-[20%] -left-[10%] w-[65vw] h-[65vw] rounded-full wp-obsidian-orb-1" />
+          {!legacyMode && (
+            <div className="absolute -bottom-[22%] -right-[12%] w-[60vw] h-[60vw] rounded-full wp-obsidian-orb-2" />
+          )}
+        </div>
       )}
 
       {isSlideshow && (
-        <div className="absolute top-0 left-0 w-full h-full bg-[#07090d]">
+        <div className="absolute top-0 left-0 w-full h-full bg-[#07090d] overflow-hidden">
           {activePhoto && !imgFailed ? (
             <img
               key={activePhoto.id}
@@ -274,32 +307,53 @@ export function WallpaperLayer({
               alt={activePhoto.name}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="absolute top-0 left-0 w-full h-full object-cover transition-opacity duration-700"
+              className={`absolute top-0 left-0 w-full h-full object-cover transition-opacity duration-700 ${
+                albumIndex % 2 === 0 ? 'wp-drift-a' : 'wp-drift-b'
+              }`}
             />
           ) : (
-            <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-[#0f172a] via-[#090d16] to-[#04060a]" />
+            <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-[#0f172a] via-[#090d16] to-[#04060a]">
+              <div className="absolute -top-[20%] -left-[10%] w-[65vw] h-[65vw] rounded-full wp-obsidian-orb-1" />
+            </div>
           )}
         </div>
       )}
 
       {def.image && !def.isPortraitPoster && !imgFailed && (
         <img
+          key={def.id}
           src={def.image}
           alt=""
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="absolute top-0 left-0 w-full h-full object-cover"
+          className={`absolute top-0 left-0 w-full h-full object-cover ${
+            def.id === 'dune-arrakis'
+              ? 'wp-drift-b'
+              : def.id === 'interstellar'
+                ? 'wp-drift-c'
+                : 'wp-drift-a'
+          }`}
         />
       )}
 
       {def.image && def.isPortraitPoster && !imgFailed && (
-        <div className="absolute top-0 left-0 w-full h-full bg-[#090b10] flex items-center justify-center">
+        <div className="absolute top-0 left-0 w-full h-full bg-[#090b10] flex items-center justify-center overflow-hidden">
+          <div
+            className={`absolute top-0 left-0 w-full h-full ${legacyMode ? '' : 'wp-ambient-glow'}`}
+            style={{
+              background:
+                def.id === 'poster-monolith'
+                  ? 'radial-gradient(ellipse at center, rgba(245, 158, 11, 0.16) 0%, rgba(9, 11, 16, 0) 68%)'
+                  : 'radial-gradient(ellipse at center, rgba(56, 189, 248, 0.14) 0%, rgba(9, 11, 16, 0) 68%)',
+            }}
+          />
           <img
+            key={def.id}
             src={def.image}
             alt=""
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="h-full w-auto max-w-full object-contain opacity-88"
+            className="relative h-full w-auto max-w-full object-contain opacity-90 wp-poster-breathe"
           />
         </div>
       )}

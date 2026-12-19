@@ -18,6 +18,8 @@ export const SCOPES = [
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
+export const GOOGLE_PROJECT_ID = firebaseConfig.projectId;
+
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
 
@@ -80,10 +82,20 @@ export function formatGoogleAuthError(err: unknown): string {
   }
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignIn(options?: {
+  forceConsent?: boolean;
+}): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const authProvider = options?.forceConsent
+      ? (() => {
+          const p = new GoogleAuthProvider();
+          SCOPES.forEach((scope) => p.addScope(scope));
+          p.setCustomParameters({ prompt: 'consent', include_granted_scopes: 'true' });
+          return p;
+        })()
+      : provider;
+    const result = await signInWithPopup(auth, authProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Could not obtain a Google access token. Please try signing in again.');
@@ -271,9 +283,92 @@ export interface PickedGooglePhoto {
   baseUrl: string;
 }
 
+export type PhotosPickerErrorKind = 'api-disabled' | 'missing-scope' | 'unauthorized' | 'other';
+
+async function parseGooglePhotosApiError(res: Response): Promise<{
+  kind: PhotosPickerErrorKind;
+  message: string;
+}> {
+  let status = '';
+  let rawMessage = '';
+  let reasons: string[] = [];
+
+  try {
+    const body = (await res.json()) as {
+      error?: {
+        status?: string;
+        message?: string;
+        details?: Array<{ reason?: string }>;
+        errors?: Array<{ reason?: string }>;
+      };
+    };
+    status = body.error?.status || '';
+    rawMessage = body.error?.message || '';
+    reasons = [
+      ...(body.error?.details || []).map((d) => d.reason || ''),
+      ...(body.error?.errors || []).map((e) => e.reason || ''),
+    ].filter(Boolean);
+  } catch {
+    // Non-JSON response
+  }
+
+  console.error('Google Photos Picker API error:', {
+    httpStatus: res.status,
+    status,
+    reasons,
+    message: rawMessage,
+  });
+
+  const combined = `${status} ${reasons.join(' ')} ${rawMessage}`.toLowerCase();
+
+  if (
+    reasons.includes('SERVICE_DISABLED') ||
+    combined.includes('service_disabled') ||
+    combined.includes('has not been used in project') ||
+    combined.includes('is disabled')
+  ) {
+    return {
+      kind: 'api-disabled',
+      message: `Google Photos Picker API is not enabled in Google Cloud project "${GOOGLE_PROJECT_ID}". Enable it, wait a minute, and try again.`,
+    };
+  }
+
+  if (
+    reasons.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
+    reasons.includes('insufficientPermissions') ||
+    combined.includes('insufficient authentication scopes') ||
+    combined.includes('insufficient permission')
+  ) {
+    return {
+      kind: 'missing-scope',
+      message:
+        'Your Google sign-in does not have Google Photos permission yet. Click "Reconnect & Allow Photos" and check the Google Photos box.',
+    };
+  }
+
+  if (res.status === 401 || status === 'UNAUTHENTICATED') {
+    return {
+      kind: 'unauthorized',
+      message: 'Google session expired. Please sign in again.',
+    };
+  }
+
+  return {
+    kind: 'other',
+    message: rawMessage
+      ? `Google Photos Picker error (${res.status}): ${rawMessage}`
+      : `Could not start Google Photos Picker (HTTP ${res.status}).`,
+  };
+}
+
 export async function createGooglePhotosPickerSession(
   accessToken: string,
-): Promise<{ session: PhotosPickerSession | null; unauthorized: boolean; error?: string }> {
+): Promise<{
+  session: PhotosPickerSession | null;
+  unauthorized: boolean;
+  errorKind?: PhotosPickerErrorKind;
+  error?: string;
+}> {
   try {
     const res = await fetch('https://photospicker.googleapis.com/v1/sessions', {
       method: 'POST',
@@ -283,18 +378,13 @@ export async function createGooglePhotosPickerSession(
       },
       body: JSON.stringify({}),
     });
-    if (res.status === 401 || res.status === 403) {
-      return {
-        session: null,
-        unauthorized: res.status === 401,
-        error: 'Please sign in again to grant Google Photos access.',
-      };
-    }
     if (!res.ok) {
+      const parsed = await parseGooglePhotosApiError(res);
       return {
         session: null,
-        unauthorized: false,
-        error: 'Could not start Google Photos Picker. Try again in a moment.',
+        unauthorized: parsed.kind === 'unauthorized',
+        errorKind: parsed.kind,
+        error: parsed.message,
       };
     }
     const data = (await res.json()) as {
@@ -306,6 +396,7 @@ export async function createGooglePhotosPickerSession(
       return {
         session: null,
         unauthorized: false,
+        errorKind: 'other',
         error: 'Unexpected response from Google Photos Picker.',
       };
     }
@@ -317,11 +408,13 @@ export async function createGooglePhotosPickerSession(
       },
       unauthorized: false,
     };
-  } catch {
+  } catch (err) {
+    console.error('Google Photos Picker network error:', err);
     return {
       session: null,
       unauthorized: false,
-      error: 'Unable to reach Google Photos right now.',
+      errorKind: 'other',
+      error: 'Unable to reach Google Photos right now. Check your network or pop-up/extension settings.',
     };
   }
 }

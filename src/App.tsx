@@ -1,0 +1,880 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Check,
+  Eye,
+  EyeOff,
+  Minus,
+  Move,
+  Plus,
+  Settings,
+} from 'lucide-react';
+import { DraggableWidget } from './components/DraggableWidget';
+import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
+import { WallpaperLayer } from './components/WallpaperLayer';
+import { CalendarWidget } from './components/widgets/CalendarWidget';
+import { ClockWidget } from './components/widgets/ClockWidget';
+import { CricketWidget } from './components/widgets/CricketWidget';
+import { SpotifyWidget } from './components/widgets/SpotifyWidget';
+import { WeatherWidget } from './components/widgets/WeatherWidget';
+import {
+  clearCachedToken,
+  createGooglePhotosPickerSession,
+  deleteGooglePhotosPickerSession,
+  fetchDrivePhotoBlobUrl,
+  fetchGoogleDriveAlbums,
+  fetchGoogleDrivePhotoList,
+  fetchGooglePhotoBlobUrl,
+  fetchGooglePhotosPickerItems,
+  fetchTodaysGoogleCalendarEvents,
+  googleSignIn,
+  googleSignOut,
+  initGoogleAuth,
+  pollGooglePhotosPickerSession,
+  type GoogleDriveAlbum,
+} from './lib/googleWorkspace';
+import {
+  WIDGET_LABELS,
+  type CalendarEventItem,
+  type CustomPhoto,
+  type DashboardSettings,
+  type LiveCricketMatch,
+  type SpotifyNowPlaying,
+  type WeatherData,
+  type WidgetConfig,
+  type WidgetId,
+} from './types/dashboard';
+import { loadSettings, saveSettings } from './utils/storage';
+
+function detectViewportOrientation(): 'landscape' | 'portrait' {
+  if (typeof window === 'undefined') return 'landscape';
+  return window.innerWidth >= window.innerHeight ? 'landscape' : 'portrait';
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<DashboardSettings>(() => loadSettings());
+  const [viewportOri, setViewportOri] = useState<'landscape' | 'portrait'>(() =>
+    detectViewportOrientation(),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [editMode, setEditMode] = useState(false);
+  const [selectedWidget, setSelectedWidget] = useState<WidgetId>('clock');
+
+  // Google Workspace Auth & Data (access token strictly in-memory)
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [googleNotice, setGoogleNotice] = useState<string | null>(null);
+
+  const [driveAlbums, setDriveAlbums] = useState<GoogleDriveAlbum[]>([]);
+  const [drivePhotos, setDrivePhotos] = useState<CustomPhoto[]>([]);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const driveBlobUrlsRef = useRef<string[]>([]);
+
+  const [googlePhotos, setGooglePhotos] = useState<CustomPhoto[]>([]);
+  const [googlePhotosPicking, setGooglePhotosPicking] = useState(false);
+  const [googlePhotosNotice, setGooglePhotosNotice] = useState<string | null>(null);
+  const googlePhotosBlobUrlsRef = useRef<string[]>([]);
+  const photosPollRef = useRef<number | null>(null);
+  const activePickerSessionRef = useRef<string | null>(null);
+
+  // Live data states
+  const [weather, setWeather] = useState<WeatherData | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+
+  const [cricketMatches, setCricketMatches] = useState<LiveCricketMatch[]>([]);
+
+  const [spotifyConfigured, setSpotifyConfigured] = useState(false);
+  const [spotifyConnected, setSpotifyConnected] = useState(false);
+  const [nowPlaying, setNowPlaying] = useState<SpotifyNowPlaying | null>(null);
+
+  const activeOrientation: 'landscape' | 'portrait' =
+    settings.orientationMode === 'auto' ? viewportOri : settings.orientationMode;
+  const activeLayout = settings.layouts[activeOrientation];
+
+  const revokeDriveBlobs = useCallback(() => {
+    driveBlobUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore already-revoked object URLs
+      }
+    });
+    driveBlobUrlsRef.current = [];
+  }, []);
+
+  const revokeGooglePhotoBlobs = useCallback(() => {
+    googlePhotosBlobUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore already-revoked object URLs
+      }
+    });
+    googlePhotosBlobUrlsRef.current = [];
+  }, []);
+
+  const stopPhotosPolling = useCallback(() => {
+    if (photosPollRef.current !== null) {
+      window.clearInterval(photosPollRef.current);
+      photosPollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopPhotosPolling();
+      revokeDriveBlobs();
+      revokeGooglePhotoBlobs();
+    };
+  }, [stopPhotosPolling, revokeDriveBlobs, revokeGooglePhotoBlobs]);
+
+  // Listen for Firebase Google Auth changes
+  useEffect(() => {
+    return initGoogleAuth(
+      (signedInUser, accessToken) => {
+        setGoogleUser(signedInUser);
+        setGoogleToken(accessToken);
+      },
+      () => {
+        stopPhotosPolling();
+        setGoogleUser(null);
+        setGoogleToken(null);
+        setDriveAlbums([]);
+        revokeDriveBlobs();
+        setDrivePhotos([]);
+        revokeGooglePhotoBlobs();
+        setGooglePhotos([]);
+        setGooglePhotosPicking(false);
+      },
+    );
+  }, [stopPhotosPolling, revokeDriveBlobs, revokeGooglePhotoBlobs]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setGoogleSigningIn(true);
+    setGoogleNotice(null);
+    setGooglePhotosNotice(null);
+    try {
+      const { user, accessToken } = await googleSignIn();
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      setGoogleNotice('Connected to Google Calendar, Photos & Drive.');
+    } catch {
+      setGoogleNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+    } finally {
+      setGoogleSigningIn(false);
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    stopPhotosPolling();
+    await googleSignOut();
+    setGoogleUser(null);
+    setGoogleToken(null);
+    setDriveAlbums([]);
+    revokeDriveBlobs();
+    setDrivePhotos([]);
+    revokeGooglePhotoBlobs();
+    setGooglePhotos([]);
+    setGooglePhotosPicking(false);
+    setGooglePhotosNotice(null);
+    setCalendarEvents([]);
+    setCalendarError(null);
+    setGoogleNotice('Signed out of Google.');
+  }, [stopPhotosPolling, revokeDriveBlobs, revokeGooglePhotoBlobs]);
+
+  const handleClearGooglePhotos = useCallback(() => {
+    stopPhotosPolling();
+    revokeGooglePhotoBlobs();
+    setGooglePhotos([]);
+    setGooglePhotosNotice('Google Photos selection cleared.');
+  }, [stopPhotosPolling, revokeGooglePhotoBlobs]);
+
+  const handlePickGooglePhotos = useCallback(async () => {
+    if (!googleToken) return;
+    stopPhotosPolling();
+    setGooglePhotosPicking(true);
+    setGooglePhotosNotice('Opening Google Photos Picker…');
+
+    // Open popup synchronously during click gesture so iPad Safari does not block it
+    const popup = window.open('about:blank', 'google_photos_picker', 'width=900,height=720');
+    if (!popup) {
+      setGooglePhotosPicking(false);
+      setGooglePhotosNotice('Pop-up was blocked. Please allow pop-ups for this site and try again.');
+      return;
+    }
+
+    const created = await createGooglePhotosPickerSession(googleToken);
+    if (created.unauthorized) {
+      popup.close();
+      setGoogleToken(null);
+      setGoogleUser(null);
+      setGooglePhotosPicking(false);
+      setGooglePhotosNotice(created.error || 'Please sign in again to grant Google Photos access.');
+      return;
+    }
+    if (!created.session) {
+      popup.close();
+      setGooglePhotosPicking(false);
+      setGooglePhotosNotice(created.error || 'Could not open Google Photos Picker.');
+      return;
+    }
+
+    const sessionId = created.session.id;
+    activePickerSessionRef.current = sessionId;
+    popup.location.href = `${created.session.pickerUri}/autoclose`;
+
+    setGooglePhotosNotice('Select photos from any album in the Google Photos window…');
+
+    const loadPickedItems = async () => {
+      stopPhotosPolling();
+      setGooglePhotosNotice('Loading selected photos…');
+      const itemsRes = await fetchGooglePhotosPickerItems(googleToken, sessionId);
+      if (itemsRes.unauthorized) {
+        setGoogleToken(null);
+        setGoogleUser(null);
+        setGooglePhotosPicking(false);
+        setGooglePhotosNotice(itemsRes.error || 'Session expired.');
+        return;
+      }
+      if (itemsRes.error) {
+        setGooglePhotosPicking(false);
+        setGooglePhotosNotice(itemsRes.error);
+        return;
+      }
+      if (itemsRes.items.length === 0) {
+        setGooglePhotosPicking(false);
+        setGooglePhotosNotice('No photos were selected.');
+        deleteGooglePhotosPickerSession(googleToken, sessionId);
+        return;
+      }
+
+      const loaded: CustomPhoto[] = [];
+      const newUrls: string[] = [];
+      // Cap at 16 photos for smooth memory usage on older iPads
+      for (const item of itemsRes.items.slice(0, 16)) {
+        const blobUrl = await fetchGooglePhotoBlobUrl(googleToken, item.baseUrl);
+        if (blobUrl) {
+          newUrls.push(blobUrl);
+          loaded.push({ id: item.id, name: item.name, url: blobUrl });
+        }
+      }
+
+      revokeGooglePhotoBlobs();
+      googlePhotosBlobUrlsRef.current = newUrls;
+      setGooglePhotos(loaded);
+      setGooglePhotosPicking(false);
+      activePickerSessionRef.current = null;
+      deleteGooglePhotosPickerSession(googleToken, sessionId);
+
+      if (loaded.length > 0) {
+        setGooglePhotosNotice(`Loaded ${loaded.length} ${loaded.length === 1 ? 'photo' : 'photos'} from Google Photos.`);
+        setSettings((prev) => {
+          const next = { ...prev, wallpaperId: 'google-photos' as const };
+          saveSettings(next);
+          return next;
+        });
+      } else {
+        setGooglePhotosNotice('Could not download the selected photos. Please try again.');
+      }
+    };
+
+    let pollCount = 0;
+    photosPollRef.current = window.setInterval(async () => {
+      pollCount++;
+      if (pollCount > 120) {
+        stopPhotosPolling();
+        setGooglePhotosPicking(false);
+        setGooglePhotosNotice('Picker session timed out. Click to try again.');
+        deleteGooglePhotosPickerSession(googleToken, sessionId);
+        return;
+      }
+      const status = await pollGooglePhotosPickerSession(googleToken, sessionId);
+      if (status.unauthorized) {
+        stopPhotosPolling();
+        setGoogleToken(null);
+        setGoogleUser(null);
+        setGooglePhotosPicking(false);
+        setGooglePhotosNotice('Google session expired. Please sign in again.');
+        return;
+      }
+      if (status.mediaItemsSet) {
+        await loadPickedItems();
+        return;
+      }
+      if (popup.closed) {
+        // Check one final time in case user clicked Done right as popup autoclosed
+        const finalCheck = await pollGooglePhotosPickerSession(googleToken, sessionId);
+        if (finalCheck.mediaItemsSet) {
+          await loadPickedItems();
+        } else {
+          stopPhotosPolling();
+          setGooglePhotosPicking(false);
+          setGooglePhotosNotice('Selection cancelled.');
+          deleteGooglePhotosPickerSession(googleToken, sessionId);
+        }
+      }
+    }, 2500);
+  }, [googleToken, stopPhotosPolling, revokeGooglePhotoBlobs]);
+
+  // Persist settings cleanly
+  const updateSettings = useCallback((next: DashboardSettings) => {
+    setSettings(next);
+    saveSettings(next);
+  }, []);
+
+  const updateWidget = useCallback(
+    (id: WidgetId, patch: Partial<WidgetConfig>) => {
+      setSettings((prev) => {
+        const ori: 'landscape' | 'portrait' =
+          prev.orientationMode === 'auto' ? detectViewportOrientation() : prev.orientationMode;
+        const next: DashboardSettings = {
+          ...prev,
+          layouts: {
+            ...prev.layouts,
+            [ori]: {
+              ...prev.layouts[ori],
+              [id]: {
+                ...prev.layouts[ori][id],
+                ...patch,
+                id,
+              },
+            },
+          },
+        };
+        saveSettings(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Track viewport orientation changes (works on iPad rotation)
+  useEffect(() => {
+    const onResize = () => setViewportOri(detectViewportOrientation());
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+
+  // Fetch Weather (Open-Meteo proxy)
+  const fetchWeather = useCallback(async () => {
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const url =
+        `/api/weather?lat=${encodeURIComponent(String(settings.location.latitude))}` +
+        `&lon=${encodeURIComponent(String(settings.location.longitude))}` +
+        `&unit=${settings.tempUnit}`;
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('Weather unavailable');
+      const data = (await r.json()) as WeatherData;
+      setWeather(data);
+    } catch {
+      setWeatherError('Could not load weather');
+    } finally {
+      setWeatherLoading(false);
+    }
+  }, [settings.location.latitude, settings.location.longitude, settings.tempUnit]);
+
+  useEffect(() => {
+    fetchWeather();
+    const timer = window.setInterval(fetchWeather, 15 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [fetchWeather]);
+
+  // Fetch Today's Calendar (Google API when signed in, else optional iCal link)
+  const fetchCalendar = useCallback(async () => {
+    if (googleToken) {
+      setCalendarLoading(true);
+      setCalendarError(null);
+      const res = await fetchTodaysGoogleCalendarEvents(googleToken);
+      setCalendarLoading(false);
+      if (res.unauthorized) {
+        setGoogleToken(null);
+        setGoogleUser(null);
+        setCalendarError(res.error || 'Session expired. Please sign in again.');
+        return;
+      }
+      if (res.error) {
+        setCalendarError(res.error);
+        return;
+      }
+      setCalendarEvents(res.events);
+      return;
+    }
+
+    const url = settings.googleCalendarIcalUrl.trim();
+    if (!url) {
+      setCalendarEvents([]);
+      setCalendarError(null);
+      return;
+    }
+    setCalendarLoading(true);
+    setCalendarError(null);
+    try {
+      const r = await fetch('/api/calendar/ical', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+        }),
+      });
+      const data = (await r.json()) as { events?: CalendarEventItem[]; error?: string };
+      if (!r.ok) {
+        setCalendarError(data.error || 'Could not load calendar');
+        return;
+      }
+      setCalendarEvents(Array.isArray(data.events) ? data.events : []);
+    } catch {
+      setCalendarError('Could not reach calendar feed');
+    } finally {
+      setCalendarLoading(false);
+    }
+  }, [googleToken, settings.googleCalendarIcalUrl]);
+
+  useEffect(() => {
+    fetchCalendar();
+    const timer = window.setInterval(fetchCalendar, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [fetchCalendar]);
+
+  // Load Google Drive albums when signed in
+  const loadDriveAlbums = useCallback(async () => {
+    if (!googleToken) return;
+    const res = await fetchGoogleDriveAlbums(googleToken);
+    if (res.unauthorized) {
+      clearCachedToken();
+      setGoogleToken(null);
+      setGoogleUser(null);
+      return;
+    }
+    setDriveAlbums(res.albums);
+  }, [googleToken]);
+
+  useEffect(() => {
+    if (googleToken) {
+      loadDriveAlbums();
+    }
+  }, [googleToken, loadDriveAlbums]);
+
+  // Load rotating Google Drive photo blobs for selected album
+  useEffect(() => {
+    if (!googleToken || settings.wallpaperId !== 'google-album') {
+      return;
+    }
+    let cancelled = false;
+    const loadPhotos = async () => {
+      setDriveLoading(true);
+      const listRes = await fetchGoogleDrivePhotoList(googleToken, settings.googleDriveAlbumId);
+      if (cancelled) return;
+      if (listRes.unauthorized) {
+        setGoogleToken(null);
+        setGoogleUser(null);
+        setDriveLoading(false);
+        return;
+      }
+      const loaded: CustomPhoto[] = [];
+      const newUrls: string[] = [];
+      // Cap at 12 photos for smooth memory usage on older iPads
+      for (const file of listRes.photos.slice(0, 12)) {
+        if (cancelled) break;
+        const blobUrl = await fetchDrivePhotoBlobUrl(googleToken, file.id);
+        if (blobUrl) {
+          newUrls.push(blobUrl);
+          loaded.push({ id: file.id, name: file.name, url: blobUrl });
+        }
+      }
+      if (cancelled) {
+        newUrls.forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
+      revokeDriveBlobs();
+      driveBlobUrlsRef.current = newUrls;
+      setDrivePhotos(loaded);
+      setDriveLoading(false);
+    };
+    loadPhotos();
+    return () => {
+      cancelled = true;
+    };
+  }, [googleToken, settings.wallpaperId, settings.googleDriveAlbumId, revokeDriveBlobs]);
+
+  // Poll live India Men's Senior National Team & IPL cricket scores (blank otherwise)
+  const fetchCricket = useCallback(async () => {
+    try {
+      const r = await fetch('/api/cricket/live');
+      if (!r.ok) return;
+      const data = (await r.json()) as { active?: boolean; matches?: LiveCricketMatch[] };
+      setCricketMatches(data.active && Array.isArray(data.matches) ? data.matches : []);
+    } catch {
+      setCricketMatches([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCricket();
+    const timer = window.setInterval(fetchCricket, 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [fetchCricket]);
+
+  // Spotify status & live playback polling
+  const refreshSpotifyStatus = useCallback(async () => {
+    try {
+      const r = await fetch('/api/spotify/status', { credentials: 'include' });
+      if (!r.ok) return;
+      const data = (await r.json()) as { configured?: boolean; connected?: boolean };
+      setSpotifyConfigured(Boolean(data.configured));
+      setSpotifyConnected(Boolean(data.connected));
+      if (!data.connected) setNowPlaying(null);
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSpotifyStatus();
+  }, [refreshSpotifyStatus]);
+
+  useEffect(() => {
+    if (!spotifyConnected) return;
+    const poll = async () => {
+      try {
+        const r = await fetch('/api/spotify/now-playing', { credentials: 'include' });
+        if (r.status === 401) {
+          setSpotifyConnected(false);
+          setNowPlaying(null);
+          return;
+        }
+        if (r.ok) {
+          const data = (await r.json()) as SpotifyNowPlaying;
+          setNowPlaying(data);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 12 * 1000);
+    return () => window.clearInterval(timer);
+  }, [spotifyConnected]);
+
+  const handleSpotifyControl = async (action: 'play' | 'pause' | 'next' | 'previous') => {
+    try {
+      await fetch('/api/spotify/control', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      window.setTimeout(async () => {
+        const r = await fetch('/api/spotify/now-playing', { credentials: 'include' });
+        if (r.ok) setNowPlaying((await r.json()) as SpotifyNowPlaying);
+      }, 450);
+    } catch {
+      // Ignore control errors
+    }
+  };
+
+  const openConnections = () => {
+    setSettingsTab('connections');
+    setSettingsOpen(true);
+  };
+
+  const openSettings = (tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
+  const selectedCfg = activeLayout[selectedWidget];
+  const calendarConnected = Boolean(googleToken || settings.googleCalendarIcalUrl.trim());
+  const calendarSourceLabel = googleToken ? 'Google' : settings.googleCalendarIcalUrl.trim() ? 'iCal' : '';
+  const googleUserLabel = googleUser ? googleUser.displayName || googleUser.email || 'Google Account' : null;
+
+  return (
+    <div
+      className={`relative w-screen h-screen overflow-hidden bg-[#07090d] text-white ${
+        settings.legacyMode ? '' : 'glass-enabled'
+      }`}
+    >
+      {/* Background Wallpaper Layer */}
+      <WallpaperLayer
+        wallpaperId={settings.wallpaperId}
+        scrimOpacity={settings.scrimOpacity}
+        legacyMode={settings.legacyMode}
+        matrixSpeed={settings.matrixSpeed}
+        customPhotos={settings.customPhotos}
+        drivePhotos={drivePhotos}
+        googlePhotos={googlePhotos}
+        albumIntervalSec={settings.albumIntervalSec}
+      />
+
+      {/* Customizable Freeform Widget Canvas */}
+      <main
+        className="relative w-full h-full"
+        style={{ zIndex: 10 }}
+        aria-label="Dayboard Dashboard"
+      >
+        <DraggableWidget
+          config={activeLayout.clock}
+          editMode={editMode}
+          selected={selectedWidget === 'clock'}
+          onSelect={setSelectedWidget}
+          onUpdate={updateWidget}
+        >
+          <ClockWidget
+            config={activeLayout.clock}
+            globalFontScale={settings.globalFontScale}
+            clock24h={settings.clock24h}
+            showSeconds={settings.showSeconds}
+            showDate={settings.showDate}
+            timezone={settings.location.timezone || undefined}
+          />
+        </DraggableWidget>
+
+        <DraggableWidget
+          config={activeLayout.weather}
+          editMode={editMode}
+          selected={selectedWidget === 'weather'}
+          onSelect={setSelectedWidget}
+          onUpdate={updateWidget}
+        >
+          <WeatherWidget
+            config={activeLayout.weather}
+            globalFontScale={settings.globalFontScale}
+            location={settings.location}
+            weather={weather}
+            loading={weatherLoading}
+            error={weatherError}
+          />
+        </DraggableWidget>
+
+        <DraggableWidget
+          config={activeLayout.calendar}
+          editMode={editMode}
+          selected={selectedWidget === 'calendar'}
+          onSelect={setSelectedWidget}
+          onUpdate={updateWidget}
+        >
+          <CalendarWidget
+            config={activeLayout.calendar}
+            globalFontScale={settings.globalFontScale}
+            events={calendarEvents}
+            connected={calendarConnected}
+            sourceLabel={calendarSourceLabel}
+            loading={calendarLoading}
+            error={calendarError}
+            clock24h={settings.clock24h}
+            googleSigningIn={googleSigningIn}
+            onGoogleSignIn={handleGoogleSignIn}
+            onOpenConnections={openConnections}
+          />
+        </DraggableWidget>
+
+        <DraggableWidget
+          config={activeLayout.cricket}
+          editMode={editMode}
+          selected={selectedWidget === 'cricket'}
+          onSelect={setSelectedWidget}
+          onUpdate={updateWidget}
+          hiddenWhenEmpty={cricketMatches.length === 0}
+        >
+          <CricketWidget
+            config={activeLayout.cricket}
+            globalFontScale={settings.globalFontScale}
+            matches={cricketMatches}
+            editMode={editMode}
+          />
+        </DraggableWidget>
+
+        <DraggableWidget
+          config={activeLayout.spotify}
+          editMode={editMode}
+          selected={selectedWidget === 'spotify'}
+          onSelect={setSelectedWidget}
+          onUpdate={updateWidget}
+        >
+          <SpotifyWidget
+            config={activeLayout.spotify}
+            globalFontScale={settings.globalFontScale}
+            connected={spotifyConnected}
+            nowPlaying={nowPlaying}
+            embedUrl={settings.spotifyEmbedUrl}
+            onControl={handleSpotifyControl}
+            onOpenConnections={openConnections}
+          />
+        </DraggableWidget>
+      </main>
+
+      {/* Subtle Ambient Corner Controls */}
+      <div
+        className="fixed top-3 right-3 flex items-center gap-1.5 opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200"
+        style={{ zIndex: 50 }}
+      >
+        <button
+          type="button"
+          onClick={() => setEditMode((v) => !v)}
+          aria-label={editMode ? 'Finish editing layout' : 'Edit widget layout'}
+          title={editMode ? 'Done Editing' : 'Edit Layout'}
+          className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            editMode
+              ? 'bg-sky-400 text-slate-950 border-sky-300'
+              : 'bg-black/45 text-white/90 border-white/15 hover:bg-black/70'
+          }`}
+        >
+          {editMode ? <Check size={15} /> : <Move size={15} />}
+          <span className="hidden sm:inline">{editMode ? 'Done' : 'Layout'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openSettings('general')}
+          aria-label="Open Settings"
+          title="Settings"
+          className="p-2 rounded-lg bg-black/45 text-white/90 border border-white/15 hover:bg-black/70 transition-colors cursor-pointer"
+        >
+          <Settings size={15} />
+        </button>
+      </div>
+
+      {/* Live Layout Editor Quick Bar */}
+      {editMode && selectedCfg && (
+        <div
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#0c1018]/95 border border-white/15 shadow-2xl max-w-[95vw]"
+          style={{ zIndex: 55 }}
+        >
+          <span className="text-xs font-medium text-white px-1.5 whitespace-nowrap">
+            {WIDGET_LABELS[selectedWidget]}
+          </span>
+
+          <div className="h-4 w-px bg-white/15 hidden sm:block" />
+
+          <button
+            type="button"
+            onClick={() =>
+              updateWidget(selectedWidget, {
+                orientation: selectedCfg.orientation === 'horizontal' ? 'vertical' : 'horizontal',
+              })
+            }
+            className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-xs text-white capitalize whitespace-nowrap cursor-pointer"
+          >
+            {selectedCfg.orientation}
+          </button>
+
+          <div className="flex items-center gap-0.5 bg-white/8 rounded-md p-0.5">
+            {(
+              [
+                ['left', AlignLeft],
+                ['center', AlignCenter],
+                ['right', AlignRight],
+              ] as const
+            ).map(([alignKey, Icon]) => (
+              <button
+                key={alignKey}
+                type="button"
+                aria-label={`Align ${alignKey}`}
+                onClick={() => updateWidget(selectedWidget, { align: alignKey })}
+                className={`p-1 rounded cursor-pointer ${
+                  selectedCfg.align === alignKey
+                    ? 'bg-white text-slate-950'
+                    : 'text-white/70 hover:text-white'
+                }`}
+              >
+                <Icon size={13} />
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 bg-white/8 rounded-md px-1.5 py-0.5">
+            <button
+              type="button"
+              aria-label="Decrease font size"
+              onClick={() =>
+                updateWidget(selectedWidget, {
+                  fontScale: Math.max(0.65, Math.round((selectedCfg.fontScale - 0.1) * 100) / 100),
+                })
+              }
+              className="p-1 text-white/75 hover:text-white cursor-pointer"
+            >
+              <Minus size={12} />
+            </button>
+            <span className="font-mono-tabular text-[11px] text-white/80 min-w-[34px] text-center">
+              {Math.round(selectedCfg.fontScale * 100)}%
+            </span>
+            <button
+              type="button"
+              aria-label="Increase font size"
+              onClick={() =>
+                updateWidget(selectedWidget, {
+                  fontScale: Math.min(1.75, Math.round((selectedCfg.fontScale + 0.1) * 100) / 100),
+                })
+              }
+              className="p-1 text-white/75 hover:text-white cursor-pointer"
+            >
+              <Plus size={12} />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-label={selectedCfg.visible ? 'Hide widget' : 'Show widget'}
+            onClick={() => updateWidget(selectedWidget, { visible: !selectedCfg.visible })}
+            className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+          >
+            {selectedCfg.visible ? <Eye size={14} /> : <EyeOff size={14} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setEditMode(false)}
+            className="px-3 py-1 rounded-md bg-white text-slate-950 text-xs font-medium hover:bg-white/90 whitespace-nowrap cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
+      )}
+
+      {/* Settings Drawer */}
+      <SettingsDrawer
+        open={settingsOpen}
+        initialTab={settingsTab}
+        activeOrientation={activeOrientation}
+        settings={settings}
+        spotifyConfigured={spotifyConfigured}
+        spotifyConnected={spotifyConnected}
+        googleUserLabel={googleUserLabel}
+        googleSigningIn={googleSigningIn}
+        googleNotice={googleNotice}
+        driveAlbums={driveAlbums}
+        drivePhotoCount={drivePhotos.length}
+        driveLoading={driveLoading}
+        googlePhotos={googlePhotos}
+        googlePhotosPicking={googlePhotosPicking}
+        googlePhotosNotice={googlePhotosNotice}
+        onPickGooglePhotos={handlePickGooglePhotos}
+        onClearGooglePhotos={handleClearGooglePhotos}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignOut={handleGoogleSignOut}
+        onRefreshDriveAlbums={loadDriveAlbums}
+        onClose={() => setSettingsOpen(false)}
+        onChangeSettings={updateSettings}
+        onUpdateWidget={updateWidget}
+        onEnterEditMode={() => setEditMode(true)}
+        onSpotifyStatusChanged={refreshSpotifyStatus}
+        onRefreshCalendar={fetchCalendar}
+      />
+    </div>
+  );
+}

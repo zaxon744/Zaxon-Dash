@@ -1,0 +1,114 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #07090d;
+    color: #f3f4f6;
+    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: "Outfit", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Legacy-safe glass vs solid surface */
+.widget-surface {
+  background-color: rgba(10, 13, 19, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.glass-enabled .widget-surface {
+  background-color: rgba(10, 13, 19, 0.44);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.widget-surface-transparent {
+  background-color: transparent;
+  border: 1px solid transparent;
+}
+
+/* Pure CSS Tron Minimal Grid Wallpaper (zero JS overhead for iPad 4 / Mini 2) */
+.bg-tron-grid {
+  background-color: #04070d;
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.14) 1px, transparent 1px),
+    radial-gradient(ellipse at 50% 0%, rgba(14, 116, 144, 0.28) 0%, rgba(4, 7, 13, 0) 65%);
+  background-size: 56px 56px, 56px 56px, 100% 100%;
+  background-position: center bottom;
+}
+
+/* Pure CSS 80s Outrun Sunset Wallpaper (zero JS overhead) */
+.bg-outrun-sunset {
+  background:
+    radial-gradient(circle at 50% 58%, rgba(251, 146, 60, 0.32) 0%, rgba(190, 24, 93, 0.2) 32%, rgba(15, 10, 30, 0) 62%),
+    linear-gradient(180deg, #0b0818 0%, #1d1035 42%, #3b143b 66%, #0c0918 67%, #06040b 100%);
+}
+
+.outrun-sun {
+  position: absolute;
+  left: 50%;
+  top: 56%;
+  width: 240px;
+  height: 240px;
+  margin-left: -120px;
+  margin-top: -140px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #fcd34d 0%, #fb923c 48%, #e11d48 100%);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%, #000 54%, transparent 54%, transparent 57%,
+    #000 57%, #000 66%, transparent 66%, transparent 70%,
+    #000 70%, #000 78%, transparent 78%, transparent 83%,
+    #000 83%, #000 90%, transparent 90%, transparent 95%,
+    #000 95%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%, #000 54%, transparent 54%, transparent 57%,
+    #000 57%, #000 66%, transparent 66%, transparent 70%,
+    #000 70%, #000 78%, transparent 78%, transparent 83%,
+    #000 83%, #000 90%, transparent 90%, transparent 95%,
+    #000 95%
+  );
+  opacity: 0.72;
+}
+
+/* Custom sleek scrollbar for settings drawer */
+.settings-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.settings-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.settings-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+.settings-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Legacy-safe smooth motion honoring reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

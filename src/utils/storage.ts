@@ -1,0 +1,99 @@
+import {
+  DEFAULT_LANDSCAPE_LAYOUT,
+  DEFAULT_PORTRAIT_LAYOUT,
+  DEFAULT_SETTINGS,
+  type DashboardSettings,
+  type WidgetConfig,
+  type WidgetId,
+} from '../types/dashboard';
+
+const STORAGE_KEY = 'dayboard_settings_v1';
+
+function mergeLayout(
+  saved: Partial<Record<WidgetId, Partial<WidgetConfig>>> | undefined,
+  fallback: Record<WidgetId, WidgetConfig>,
+): Record<WidgetId, WidgetConfig> {
+  const result = {} as Record<WidgetId, WidgetConfig>;
+  (Object.keys(fallback) as WidgetId[]).forEach((id) => {
+    result[id] = {
+      ...fallback[id],
+      ...(saved?.[id] || {}),
+      id,
+    };
+  });
+  return result;
+}
+
+export function detectLikelyLegacyDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  // Detect older iOS (iOS 9-13 typical on iPad 4 / iPad Mini 2)
+  const iosMatch = /OS (\d+)_/.exec(ua);
+  if (iosMatch && Number(iosMatch[1]) <= 13) return true;
+  if (/iPad/i.test(ua) && (navigator.hardwareConcurrency || 4) <= 2) return true;
+  return false;
+}
+
+export function loadSettings(): DashboardSettings {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return {
+        ...DEFAULT_SETTINGS,
+        legacyMode: detectLikelyLegacyDevice(),
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<DashboardSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      location: {
+        ...DEFAULT_SETTINGS.location,
+        ...(parsed.location || {}),
+      },
+      customPhotos: Array.isArray(parsed.customPhotos) ? parsed.customPhotos : [],
+      layouts: {
+        landscape: mergeLayout(parsed.layouts?.landscape, DEFAULT_LANDSCAPE_LAYOUT),
+        portrait: mergeLayout(parsed.layouts?.portrait, DEFAULT_PORTRAIT_LAYOUT),
+      },
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function saveSettings(settings: DashboardSettings): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore quota errors on older Safari private browsing
+  }
+}
+
+export function extractSpotifyEmbedUrl(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  try {
+    // Support spotify:playlist:ID URI format
+    const uriMatch = /^spotify:(track|album|playlist|episode|show):([a-zA-Z0-9]+)$/.exec(trimmed);
+    if (uriMatch) {
+      return `https://open.spotify.com/embed/${uriMatch[1]}/${uriMatch[2]}?utm_source=generator&theme=0`;
+    }
+    const url = new URL(trimmed);
+    if (url.hostname !== 'open.spotify.com') return null;
+    const parts = url.pathname.split('/').filter(Boolean);
+    // Strip optional intl-xx segment
+    const cleanParts = parts[0]?.startsWith('intl-') ? parts.slice(1) : parts;
+    if (cleanParts[0] === 'embed' && cleanParts.length >= 3) {
+      return `https://open.spotify.com/embed/${cleanParts[1]}/${cleanParts[2]}?utm_source=generator&theme=0`;
+    }
+    const kind = cleanParts[0];
+    const id = cleanParts[1];
+    if (['track', 'album', 'playlist', 'episode', 'show'].includes(kind || '') && /^[a-zA-Z0-9]+$/.test(id || '')) {
+      return `https://open.spotify.com/embed/${kind}/${id}?utm_source=generator&theme=0`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

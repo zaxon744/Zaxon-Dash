@@ -1,0 +1,1267 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  ImagePlus,
+  LayoutGrid,
+  Move,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { WALLPAPERS } from '../data/wallpapers';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import type { GoogleDriveAlbum } from '../lib/googleWorkspace';
+import type { CustomPhoto } from '../types/dashboard';
+import {
+  DEFAULT_LANDSCAPE_LAYOUT,
+  DEFAULT_PORTRAIT_LAYOUT,
+  WIDGET_LABELS,
+  type CityLocation,
+  type DashboardSettings,
+  type OrientationMode,
+  type TextAlign,
+  type WallpaperId,
+  type WidgetConfig,
+  type WidgetId,
+} from '../types/dashboard';
+import { extractSpotifyEmbedUrl } from '../utils/storage';
+
+export type SettingsTab = 'general' | 'layout' | 'wallpapers' | 'connections';
+
+interface SettingsDrawerProps {
+  open: boolean;
+  initialTab: SettingsTab;
+  activeOrientation: 'landscape' | 'portrait';
+  settings: DashboardSettings;
+  spotifyConfigured: boolean;
+  spotifyConnected: boolean;
+  googleUserLabel: string | null;
+  googleSigningIn: boolean;
+  googleNotice: string | null;
+  driveAlbums: GoogleDriveAlbum[];
+  drivePhotoCount: number;
+  driveLoading: boolean;
+  googlePhotos: CustomPhoto[];
+  googlePhotosPicking: boolean;
+  googlePhotosNotice: string | null;
+  onPickGooglePhotos: () => void;
+  onClearGooglePhotos: () => void;
+  onGoogleSignIn: () => void;
+  onGoogleSignOut: () => void;
+  onRefreshDriveAlbums: () => void;
+  onClose: () => void;
+  onChangeSettings: (next: DashboardSettings) => void;
+  onUpdateWidget: (id: WidgetId, patch: Partial<WidgetConfig>) => void;
+  onEnterEditMode: () => void;
+  onSpotifyStatusChanged: () => void;
+  onRefreshCalendar: () => void;
+}
+
+export function SettingsDrawer({
+  open,
+  initialTab,
+  activeOrientation,
+  settings,
+  spotifyConfigured,
+  spotifyConnected,
+  googleUserLabel,
+  googleSigningIn,
+  googleNotice,
+  driveAlbums,
+  drivePhotoCount,
+  driveLoading,
+  googlePhotos,
+  googlePhotosPicking,
+  googlePhotosNotice,
+  onPickGooglePhotos,
+  onClearGooglePhotos,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onRefreshDriveAlbums,
+  onClose,
+  onChangeSettings,
+  onUpdateWidget,
+  onEnterEditMode,
+  onSpotifyStatusChanged,
+  onRefreshCalendar,
+}: SettingsDrawerProps) {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [selectedWidget, setSelectedWidget] = useState<WidgetId>('clock');
+  const [cityQuery, setCityQuery] = useState('');
+  const [cityResults, setCityResults] = useState<CityLocation[]>([]);
+  const [searchingCity, setSearchingCity] = useState(false);
+  const [calendarDraft, setCalendarDraft] = useState(settings.googleCalendarIcalUrl);
+  const [calendarNotice, setCalendarNotice] = useState<string | null>(null);
+  const [spotifyDraft, setSpotifyDraft] = useState(settings.spotifyEmbedUrl);
+  const [spotifyNotice, setSpotifyNotice] = useState<string | null>(null);
+  const [spotifyConnecting, setSpotifyConnecting] = useState(false);
+  const [photoUrlDraft, setPhotoUrlDraft] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const popupRef = useRef<Window | null>(null);
+  const pollRef = useRef<number | null>(null);
+
+  const handleCopyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch {
+      // Clipboard API fallback ignored on restricted contexts
+    }
+  };
+
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    setCalendarDraft(settings.googleCalendarIcalUrl);
+  }, [settings.googleCalendarIcalUrl]);
+
+  useEffect(() => {
+    setSpotifyDraft(settings.spotifyEmbedUrl);
+  }, [settings.spotifyEmbedUrl]);
+
+  // Spotify OAuth popup message listener
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        if (pollRef.current !== null) window.clearInterval(pollRef.current);
+        popupRef.current = null;
+        setSpotifyConnecting(false);
+        setSpotifyNotice('Spotify connected.');
+        onSpotifyStatusChanged();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        if (pollRef.current !== null) window.clearInterval(pollRef.current);
+        popupRef.current = null;
+        setSpotifyConnecting(false);
+        setSpotifyNotice(event.data?.error || 'Could not connect Spotify.');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+    };
+  }, [onSpotifyStatusChanged]);
+
+  if (!open) return null;
+
+  const activeLayout = settings.layouts[activeOrientation];
+  const widgetCfg = activeLayout[selectedWidget];
+
+  const handleCitySearch = async () => {
+    const q = cityQuery.trim();
+    if (q.length < 2) return;
+    setSearchingCity(true);
+    try {
+      const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
+      if (r.ok) {
+        const data = (await r.json()) as { results?: CityLocation[] };
+        setCityResults(data.results || []);
+      }
+    } finally {
+      setSearchingCity(false);
+    }
+  };
+
+  const handleSelectCity = (loc: CityLocation) => {
+    onChangeSettings({ ...settings, location: loc });
+    setCityResults([]);
+    setCityQuery('');
+  };
+
+  const handleResetLayout = () => {
+    const preset =
+      activeOrientation === 'landscape' ? DEFAULT_LANDSCAPE_LAYOUT : DEFAULT_PORTRAIT_LAYOUT;
+    onChangeSettings({
+      ...settings,
+      layouts: {
+        ...settings.layouts,
+        [activeOrientation]: preset,
+      },
+    });
+  };
+
+  const handleSaveCalendarUrl = () => {
+    const trimmed = calendarDraft.trim();
+    if (!trimmed) {
+      onChangeSettings({ ...settings, googleCalendarIcalUrl: '' });
+      setCalendarNotice('Calendar link removed.');
+      return;
+    }
+    if (!trimmed.startsWith('https://calendar.google.com/calendar/ical/') || !trimmed.endsWith('.ics')) {
+      setCalendarNotice(
+        'Enter a valid Google Calendar secret/public iCal URL ending in .ics.',
+      );
+      return;
+    }
+    onChangeSettings({ ...settings, googleCalendarIcalUrl: trimmed });
+    setCalendarNotice('Calendar link saved. Syncing today’s events…');
+    window.setTimeout(() => onRefreshCalendar(), 100);
+  };
+
+  const handleSaveSpotifyEmbed = () => {
+    const trimmed = spotifyDraft.trim();
+    if (!trimmed) {
+      onChangeSettings({ ...settings, spotifyEmbedUrl: '' });
+      setSpotifyNotice('Spotify embed cleared.');
+      return;
+    }
+    const embed = extractSpotifyEmbedUrl(trimmed);
+    if (!embed) {
+      setSpotifyNotice('Paste a valid open.spotify.com track, album, or playlist link.');
+      return;
+    }
+    onChangeSettings({ ...settings, spotifyEmbedUrl: embed });
+    setSpotifyDraft(embed);
+    setSpotifyNotice('Spotify player updated.');
+  };
+
+  const handleConnectSpotify = async () => {
+    setSpotifyNotice(null);
+    setSpotifyConnecting(true);
+    try {
+      const resp = await fetch('/api/spotify/url', { credentials: 'include' });
+      const data = (await resp.json()) as { url?: string; error?: string };
+      if (!resp.ok || !data.url) {
+        setSpotifyConnecting(false);
+        setSpotifyNotice(data.error || 'Spotify live login is not configured yet.');
+        return;
+      }
+      const popup = window.open(data.url, 'spotify_oauth', 'width=560,height=680');
+      if (!popup) {
+        setSpotifyConnecting(false);
+        setSpotifyNotice('Please allow pop-ups in your browser to connect Spotify.');
+        return;
+      }
+      popupRef.current = popup;
+      pollRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        if (pollRef.current !== null) window.clearInterval(pollRef.current);
+        popupRef.current = null;
+        setSpotifyConnecting(false);
+        onSpotifyStatusChanged();
+      }, 500);
+    } catch {
+      setSpotifyConnecting(false);
+      setSpotifyNotice('Unable to start Spotify sign-in right now.');
+    }
+  };
+
+  const handleDisconnectSpotify = async () => {
+    try {
+      await fetch('/api/spotify/logout', { method: 'POST', credentials: 'include' });
+      onSpotifyStatusChanged();
+      setSpotifyNotice('Spotify disconnected.');
+    } catch {
+      setSpotifyNotice('Could not disconnect right now.');
+    }
+  };
+
+  const handleAddPhotoUrl = () => {
+    const url = photoUrlDraft.trim();
+    if (!url.startsWith('https://')) return;
+    onChangeSettings({
+      ...settings,
+      wallpaperId: 'custom-album',
+      customPhotos: [
+        ...settings.customPhotos,
+        { id: `photo-${Date.now()}`, name: 'Album photo', url },
+      ],
+    });
+    setPhotoUrlDraft('');
+  };
+
+  const handleLocalFileUpload = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    Array.from(files).slice(0, 8).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          onChangeSettings({
+            ...settings,
+            wallpaperId: 'custom-album',
+            customPhotos: [
+              ...settings.customPhotos,
+              {
+                id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                name: file.name,
+                url: reader.result,
+              },
+            ],
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const tabs: Array<{ id: SettingsTab; label: string }> = [
+    { id: 'general', label: 'General' },
+    { id: 'layout', label: 'Layout' },
+    { id: 'wallpapers', label: 'Wallpapers' },
+    { id: 'connections', label: 'Connections' },
+  ];
+
+  return (
+    <div
+      className="fixed top-0 left-0 w-full h-full flex justify-end"
+      style={{ zIndex: 60 }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Dashboard Settings"
+    >
+      <button
+        type="button"
+        aria-label="Close settings overlay"
+        onClick={onClose}
+        className="flex-1 bg-black/55 cursor-pointer"
+      />
+
+      <aside className="w-full max-w-md h-full bg-[#0c1018] border-l border-white/12 flex flex-col text-white shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 shrink-0">
+          <h2 className="font-display text-lg font-medium tracking-tight">Settings</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Settings"
+            className="p-2 rounded-md text-white/65 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Segmented Tab Bar */}
+        <div className="flex items-center gap-1 px-4 pt-3 pb-2 border-b border-white/10 shrink-0 overflow-x-auto">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === t.id
+                  ? 'bg-white/14 text-white'
+                  : 'text-white/55 hover:text-white/90 hover:bg-white/6'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Tab Body */}
+        <div className="flex-1 overflow-y-auto settings-scroll px-5 py-5 space-y-6">
+          {tab === 'general' && (
+            <>
+              <section className="space-y-3">
+                <h3 className="text-sm font-medium text-white/90">Orientation</h3>
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-white/6 rounded-lg">
+                  {(['auto', 'landscape', 'portrait'] as OrientationMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onChangeSettings({ ...settings, orientationMode: mode })}
+                      className={`py-2 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer ${
+                        settings.orientationMode === mode
+                          ? 'bg-white text-slate-950'
+                          : 'text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-white/50">
+                  Active profile: <span className="text-white/80 capitalize">{activeOrientation}</span>.
+                  Landscape and portrait layouts are saved separately.
+                </p>
+              </section>
+
+              <section className="space-y-3 pt-4 border-t border-white/10">
+                <h3 className="text-sm font-medium text-white/90">Clock & Weather</h3>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-sm text-white/75">24-hour time</span>
+                  <ToggleSwitch
+                    checked={settings.clock24h}
+                    onChange={(v) => onChangeSettings({ ...settings, clock24h: v })}
+                  />
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-sm text-white/75">Show seconds</span>
+                  <ToggleSwitch
+                    checked={settings.showSeconds}
+                    onChange={(v) => onChangeSettings({ ...settings, showSeconds: v })}
+                  />
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-sm text-white/75">Show date</span>
+                  <ToggleSwitch
+                    checked={settings.showDate}
+                    onChange={(v) => onChangeSettings({ ...settings, showDate: v })}
+                  />
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-sm text-white/75">Temperature unit</span>
+                  <div className="flex items-center gap-1 p-0.5 bg-white/8 rounded-md">
+                    {(['C', 'F'] as const).map((unit) => (
+                      <button
+                        key={unit}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, tempUnit: unit })}
+                        className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                          settings.tempUnit === unit
+                            ? 'bg-white text-slate-950'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        °{unit}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-2.5 pt-4 border-t border-white/10">
+                <h3 className="text-sm font-medium text-white/90">Weather Location</h3>
+                <p className="text-xs text-white/55">
+                  Current: {settings.location.name}
+                  {settings.location.region ? `, ${settings.location.region}` : ''}
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={cityQuery}
+                    onChange={(e) => setCityQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCitySearch();
+                    }}
+                    placeholder="Search city..."
+                    className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-sm text-white placeholder-white/40 focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCitySearch}
+                    disabled={searchingCity}
+                    className="px-3 py-2 bg-white/12 hover:bg-white/20 rounded-md text-white transition-colors cursor-pointer"
+                    aria-label="Search city"
+                  >
+                    <Search size={16} />
+                  </button>
+                </div>
+                {cityResults.length > 0 && (
+                  <ul className="divide-y divide-white/8 border border-white/10 rounded-md overflow-hidden bg-white/4">
+                    {cityResults.map((c, idx) => (
+                      <li key={`${c.latitude}-${c.longitude}-${idx}`}>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectCity(c)}
+                          className="w-full text-left px-3 py-2 text-sm hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <div className="text-white">{c.name}</div>
+                          {c.region && <div className="text-xs text-white/50">{c.region}</div>}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="space-y-3 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium text-white/90">Global Font Scale</h3>
+                  <span className="font-mono-tabular text-xs text-white/60">
+                    {Math.round(settings.globalFontScale * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.7}
+                  max={1.45}
+                  step={0.05}
+                  value={settings.globalFontScale}
+                  onChange={(e) =>
+                    onChangeSettings({ ...settings, globalFontScale: Number(e.target.value) })
+                  }
+                  className="w-full accent-sky-400"
+                />
+              </section>
+
+              <section className="space-y-2 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-medium text-white/90">
+                      Classic iPad Mode
+                    </h3>
+                    <p className="text-xs text-white/50 mt-0.5">
+                      Smooth rendering for iPad 4 &amp; iPad Mini 2. Disables heavy blur and reduces animation load.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={settings.legacyMode}
+                    onChange={(v) => onChangeSettings({ ...settings, legacyMode: v })}
+                  />
+                </div>
+              </section>
+            </>
+          )}
+
+          {tab === 'layout' && (
+            <>
+              <section className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onEnterEditMode();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-md bg-white text-slate-950 font-medium text-sm hover:bg-white/90 transition-colors cursor-pointer"
+                >
+                  <Move size={15} />
+                  Drag &amp; Resize Widgets on Screen
+                </button>
+                <p className="text-xs text-white/50">
+                  Editing <span className="capitalize text-white/80">{activeOrientation}</span> layout.
+                </p>
+              </section>
+
+              <section className="space-y-2 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium text-white/90">Widgets</h3>
+                  <button
+                    type="button"
+                    onClick={handleResetLayout}
+                    className="flex items-center gap-1 text-xs text-white/55 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw size={12} />
+                    Reset Preset
+                  </button>
+                </div>
+                <div className="divide-y divide-white/8 border border-white/10 rounded-lg overflow-hidden">
+                  {(Object.keys(WIDGET_LABELS) as WidgetId[]).map((id) => {
+                    const cfg = activeLayout[id];
+                    const isSel = selectedWidget === id;
+                    return (
+                      <div
+                        key={id}
+                        className={`flex items-center justify-between px-3 py-2.5 ${
+                          isSel ? 'bg-white/10' : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWidget(id)}
+                          className="flex items-center gap-2 text-left flex-1 min-w-0 cursor-pointer"
+                        >
+                          <LayoutGrid size={14} className={isSel ? 'text-sky-300' : 'text-white/40'} />
+                          <span className="text-sm truncate">{WIDGET_LABELS[id]}</span>
+                        </button>
+                        <ToggleSwitch
+                          checked={cfg.visible}
+                          onChange={(v) => onUpdateWidget(id, { visible: v })}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="space-y-4 pt-4 border-t border-white/10">
+                <h3 className="text-sm font-medium text-white/90">
+                  {WIDGET_LABELS[selectedWidget]} Options
+                </h3>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-white/65">Item orientation</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {(['horizontal', 'vertical'] as const).map((ori) => (
+                      <button
+                        key={ori}
+                        type="button"
+                        onClick={() => onUpdateWidget(selectedWidget, { orientation: ori })}
+                        className={`px-2.5 py-1 text-xs rounded capitalize cursor-pointer ${
+                          widgetCfg.orientation === ori
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {ori}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-white/65">Alignment</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {(['left', 'center', 'right'] as TextAlign[]).map((a) => (
+                      <button
+                        key={a}
+                        type="button"
+                        onClick={() => onUpdateWidget(selectedWidget, { align: a })}
+                        className={`px-2.5 py-1 text-xs rounded capitalize cursor-pointer ${
+                          widgetCfg.align === a
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {a}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-white/65">Panel style</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {(['transparent', 'translucent'] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => onUpdateWidget(selectedWidget, { surface: s })}
+                        className={`px-2.5 py-1 text-xs rounded capitalize cursor-pointer ${
+                          widgetCfg.surface === s
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-white/65">Font size</span>
+                    <span className="font-mono-tabular text-white/75">
+                      {Math.round(widgetCfg.fontScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.65}
+                    max={1.75}
+                    step={0.05}
+                    value={widgetCfg.fontScale}
+                    onChange={(e) =>
+                      onUpdateWidget(selectedWidget, { fontScale: Number(e.target.value) })
+                    }
+                    className="w-full accent-sky-400"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 pt-1">
+                  <SliderField
+                    label="Left (X)"
+                    value={widgetCfg.x}
+                    min={0}
+                    max={Math.max(0, 100 - widgetCfg.w)}
+                    suffix="%"
+                    onChange={(v) => onUpdateWidget(selectedWidget, { x: v })}
+                  />
+                  <SliderField
+                    label="Top (Y)"
+                    value={widgetCfg.y}
+                    min={0}
+                    max={Math.max(0, 100 - widgetCfg.h)}
+                    suffix="%"
+                    onChange={(v) => onUpdateWidget(selectedWidget, { y: v })}
+                  />
+                  <SliderField
+                    label="Width"
+                    value={widgetCfg.w}
+                    min={14}
+                    max={Math.max(14, 100 - widgetCfg.x)}
+                    suffix="%"
+                    onChange={(v) => onUpdateWidget(selectedWidget, { w: v })}
+                  />
+                  <SliderField
+                    label="Height"
+                    value={widgetCfg.h}
+                    min={8}
+                    max={Math.max(8, 100 - widgetCfg.y)}
+                    suffix="%"
+                    onChange={(v) => onUpdateWidget(selectedWidget, { h: v })}
+                  />
+                </div>
+              </section>
+            </>
+          )}
+
+          {tab === 'wallpapers' && (
+            <>
+              <section className="grid grid-cols-2 gap-2.5">
+                {WALLPAPERS.map((wp) => {
+                  const active = settings.wallpaperId === wp.id;
+                  return (
+                    <button
+                      key={wp.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeSettings({ ...settings, wallpaperId: wp.id as WallpaperId })
+                      }
+                      className={`group relative rounded-lg overflow-hidden text-left border transition-colors cursor-pointer ${
+                        active ? 'border-sky-400' : 'border-white/12 hover:border-white/30'
+                      }`}
+                    >
+                      <div className="h-20 w-full relative overflow-hidden bg-[#0a0d14]">
+                        {wp.image ? (
+                          <img
+                            src={wp.image}
+                            alt={wp.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className={`w-full h-full ${wp.previewClass || 'bg-[#07090d]'}`} />
+                        )}
+                        {wp.id === 'matrix-rain' && (
+                          <div className="absolute inset-0 flex items-center justify-center font-mono-tabular text-[11px] text-emerald-400/80 tracking-widest">
+                            01 ｱｲ 10
+                          </div>
+                        )}
+                        {active && (
+                          <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-sky-400 text-slate-950 flex items-center justify-center">
+                            <Check size={12} strokeWidth={2.5} />
+                          </span>
+                        )}
+                      </div>
+                      <div className="px-2.5 py-2 bg-[#111622]">
+                        <div className="text-xs font-medium text-white truncate">{wp.name}</div>
+                        <div className="text-[11px] text-white/45 truncate">{wp.category}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </section>
+
+              <section className="space-y-4 pt-4 border-t border-white/10">
+                <SliderField
+                  label="Dark Overlay Scrim"
+                  value={Math.round(settings.scrimOpacity * 100)}
+                  min={0}
+                  max={85}
+                  suffix="%"
+                  onChange={(v) => onChangeSettings({ ...settings, scrimOpacity: v / 100 })}
+                />
+
+                {settings.wallpaperId === 'matrix-rain' && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-white/70">Matrix rain speed</span>
+                    <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                      {(['slow', 'normal'] as const).map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          onClick={() => onChangeSettings({ ...settings, matrixSpeed: sp })}
+                          className={`px-3 py-1 text-xs rounded capitalize cursor-pointer ${
+                            settings.matrixSpeed === sp
+                              ? 'bg-white text-slate-950 font-medium'
+                              : 'text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {sp}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Google Photos (Official Picker API) */}
+              <section className="space-y-3 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium text-white/90">Google Photos Albums</h3>
+                  {googlePhotos.length > 0 && (
+                    <span className="text-xs text-white/50 tabular-nums">
+                      {googlePhotos.length} selected
+                    </span>
+                  )}
+                </div>
+                {!googleUserLabel ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-white/55 leading-relaxed">
+                      Sign in with Google to browse your Google Photos albums and pick photos for your dashboard slideshow.
+                    </p>
+                    <GoogleSignInButton
+                      onClick={onGoogleSignIn}
+                      disabled={googleSigningIn}
+                      label={googleSigningIn ? 'Signing in…' : 'Sign in with Google'}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-white/55 leading-relaxed">
+                      Opens Google Photos so you can browse any album and select the photos to display.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onPickGooglePhotos}
+                        disabled={googlePhotosPicking}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <ImagePlus size={14} />
+                        {googlePhotosPicking ? 'Waiting for selection…' : 'Pick from Google Photos'}
+                      </button>
+                      {googlePhotos.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearGooglePhotos}
+                          className="px-3 py-2 rounded-md bg-white/10 hover:bg-white/18 text-xs text-white/80 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    {googlePhotosNotice && (
+                      <p className="text-xs text-sky-300 leading-relaxed">{googlePhotosNotice}</p>
+                    )}
+                    {googlePhotos.length > 0 && (
+                      <>
+                        <SliderField
+                          label="Slide Interval"
+                          value={settings.albumIntervalSec}
+                          min={10}
+                          max={180}
+                          suffix="s"
+                          onChange={(v) => onChangeSettings({ ...settings, albumIntervalSec: v })}
+                        />
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {googlePhotos.slice(0, 8).map((p) => (
+                            <div
+                              key={p.id}
+                              className="h-12 rounded overflow-hidden border border-white/12 bg-white/5"
+                            >
+                              <img
+                                src={p.url}
+                                alt={p.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        {settings.wallpaperId !== 'google-photos' && (
+                          <button
+                            type="button"
+                            onClick={() => onChangeSettings({ ...settings, wallpaperId: 'google-photos' })}
+                            className="px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                          >
+                            Use Google Photos Wallpaper
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium text-white/90">Google Drive Albums</h3>
+                  {googleUserLabel && (
+                    <span className="text-xs text-white/50 tabular-nums">
+                      {driveLoading ? 'Loading…' : `${drivePhotoCount} photos`}
+                    </span>
+                  )}
+                </div>
+                {!googleUserLabel ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-white/55">
+                      Sign in with Google to rotate photos from your Google Drive albums as your wallpaper.
+                    </p>
+                    <GoogleSignInButton
+                      onClick={onGoogleSignIn}
+                      disabled={googleSigningIn}
+                      label={googleSigningIn ? 'Signing in…' : 'Sign in with Google'}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={settings.googleDriveAlbumId}
+                        onChange={(e) =>
+                          onChangeSettings({
+                            ...settings,
+                            wallpaperId: 'google-album',
+                            googleDriveAlbumId: e.target.value,
+                          })
+                        }
+                        className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-400"
+                      >
+                        {driveAlbums.length === 0 ? (
+                          <option value="all" className="bg-[#0c1018]">
+                            All Google Photos
+                          </option>
+                        ) : (
+                          driveAlbums.map((a) => (
+                            <option key={a.id} value={a.id} className="bg-[#0c1018]">
+                              {a.name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={onRefreshDriveAlbums}
+                        aria-label="Refresh albums"
+                        className="p-2 rounded-md bg-white/10 hover:bg-white/18 text-white/80 hover:text-white cursor-pointer"
+                      >
+                        <RefreshCw size={14} />
+                      </button>
+                    </div>
+                    <SliderField
+                      label="Slide Interval"
+                      value={settings.albumIntervalSec}
+                      min={10}
+                      max={180}
+                      suffix="s"
+                      onChange={(v) => onChangeSettings({ ...settings, albumIntervalSec: v })}
+                    />
+                    {settings.wallpaperId !== 'google-album' && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, wallpaperId: 'google-album' })}
+                        className="px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                      >
+                        Use Drive Album Wallpaper
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium text-white/90">Local Photo Slideshow</h3>
+                  <span className="text-xs text-white/50 tabular-nums">
+                    {settings.customPhotos.length} photos
+                  </span>
+                </div>
+                <p className="text-xs text-white/50">
+                  Upload local photos or paste HTTPS image links for a rotating album wallpaper.
+                </p>
+
+                <label className="flex items-center justify-center gap-2 py-2 px-3 rounded-md bg-white/10 hover:bg-white/16 text-xs font-medium text-white cursor-pointer transition-colors">
+                  <ImagePlus size={14} />
+                  Upload Photos from Device
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleLocalFileUpload(e.target.files)}
+                  />
+                </label>
+
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={photoUrlDraft}
+                    onChange={(e) => setPhotoUrlDraft(e.target.value)}
+                    placeholder="https://... image link"
+                    className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white placeholder-white/40 focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddPhotoUrl}
+                    className="px-3 py-2 bg-white/12 hover:bg-white/20 rounded-md text-xs font-medium text-white cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+
+                {settings.customPhotos.length > 0 && (
+                  <>
+                    <SliderField
+                      label="Slide Interval"
+                      value={settings.albumIntervalSec}
+                      min={10}
+                      max={180}
+                      suffix="s"
+                      onChange={(v) => onChangeSettings({ ...settings, albumIntervalSec: v })}
+                    />
+                    <div className="grid grid-cols-3 gap-2">
+                      {settings.customPhotos.map((p) => (
+                        <div key={p.id} className="relative h-16 rounded overflow-hidden border border-white/12">
+                          <img src={p.url} alt={p.name} className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            aria-label="Remove photo"
+                            onClick={() =>
+                              onChangeSettings({
+                                ...settings,
+                                customPhotos: settings.customPhotos.filter((item) => item.id !== p.id),
+                              })
+                            }
+                            className="absolute top-1 right-1 p-1 rounded bg-black/70 text-white/80 hover:text-white cursor-pointer"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </section>
+            </>
+          )}
+
+          {tab === 'connections' && (
+            <>
+              {/* Google Account (Calendar & Drive Albums) */}
+              <section className="space-y-3">
+                <h3 className="text-sm font-medium text-white/95">Google Account</h3>
+                <p className="text-xs text-white/55 leading-relaxed">
+                  Connect once with read-only access to show today's Google Calendar events, pick
+                  Google Photos albums, and rotate Google Drive photo albums.
+                </p>
+
+                {googleUserLabel ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-white/12 bg-white/5 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-white truncate">
+                        {googleUserLabel}
+                      </div>
+                      <div className="text-[11px] text-white/50">
+                        Calendar, Photos &amp; Drive connected
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onGoogleSignOut}
+                      className="px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/18 text-xs text-white/85 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                ) : (
+                  <GoogleSignInButton
+                    onClick={onGoogleSignIn}
+                    disabled={googleSigningIn}
+                    label={googleSigningIn ? 'Signing in…' : 'Sign in with Google'}
+                  />
+                )}
+
+                {googleNotice && <p className="text-xs text-sky-300">{googleNotice}</p>}
+
+                <div className="pt-3 space-y-2 border-t border-white/8">
+                  <p className="text-[11px] text-white/50 leading-relaxed">
+                    Optional fallback: paste a Google Calendar iCal (.ics) address to display events
+                    without signing in.
+                  </p>
+                  <input
+                    type="url"
+                    value={calendarDraft}
+                    onChange={(e) => setCalendarDraft(e.target.value)}
+                    placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                    className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-sky-400"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveCalendarUrl}
+                      className="px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-white text-xs font-medium transition-colors cursor-pointer"
+                    >
+                      Save iCal Link
+                    </button>
+                    {settings.googleCalendarIcalUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCalendarDraft('');
+                          onChangeSettings({ ...settings, googleCalendarIcalUrl: '' });
+                          setCalendarNotice('Calendar link cleared.');
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-white/8 text-xs text-white/75 hover:bg-white/14 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  {calendarNotice && <p className="text-xs text-sky-300">{calendarNotice}</p>}
+                </div>
+              </section>
+
+              {/* Spotify */}
+              <section className="space-y-3 pt-5 border-t border-white/10">
+                <h3 className="text-sm font-medium text-white/95">Spotify</h3>
+                <p className="text-xs text-white/55 leading-relaxed">
+                  Paste any Spotify playlist, album, or track link to embed the official player
+                  immediately—or connect your Spotify account for live Now Playing controls.
+                </p>
+
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={spotifyDraft}
+                    onChange={(e) => setSpotifyDraft(e.target.value)}
+                    placeholder="https://open.spotify.com/playlist/..."
+                    className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveSpotifyEmbed}
+                    className="px-3 py-2 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                  >
+                    Apply
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  {spotifyConnected ? (
+                    <button
+                      type="button"
+                      onClick={handleDisconnectSpotify}
+                      className="px-3.5 py-2 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                    >
+                      Disconnect Spotify Account
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleConnectSpotify}
+                      disabled={spotifyConnecting}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#1db954] hover:bg-[#1ed760] text-slate-950 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <ExternalLink size={13} />
+                      {spotifyConnecting ? 'Connecting…' : 'Connect Spotify Account'}
+                    </button>
+                  )}
+                </div>
+
+                {!spotifyConfigured && !spotifyConnected && (
+                  <div className="rounded-lg border border-white/10 bg-white/4 p-3 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-white/85">Live Controls Setup</span>
+                      <button
+                        type="button"
+                        onClick={onSpotifyStatusChanged}
+                        className="flex items-center gap-1 text-[11px] text-white/60 hover:text-white cursor-pointer"
+                      >
+                        <RefreshCw size={11} />
+                        Check Status
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-white/55 leading-relaxed">
+                      Add <span className="font-mono-tabular text-white/80">SPOTIFY_CLIENT_ID</span> and{' '}
+                      <span className="font-mono-tabular text-white/80">SPOTIFY_CLIENT_SECRET</span> in{' '}
+                      <strong>Settings → Secrets</strong>, and add this redirect URL in your Spotify app:
+                    </p>
+                    <div className="flex items-center gap-2 bg-black/35 border border-white/10 rounded px-2.5 py-1.5">
+                      <span className="font-mono-tabular text-[11px] text-white/75 truncate flex-1">
+                        {typeof window !== 'undefined'
+                          ? `${window.location.origin}/auth/callback`
+                          : '/auth/callback'}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Copy callback URL"
+                        onClick={() =>
+                          handleCopyText(
+                            'spotify-cb',
+                            typeof window !== 'undefined'
+                              ? `${window.location.origin}/auth/callback`
+                              : '/auth/callback',
+                          )
+                        }
+                        className="flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'spotify-cb' ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedKey === 'spotify-cb' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {spotifyNotice && <p className="text-xs text-sky-300">{spotifyNotice}</p>}
+              </section>
+
+              {/* Live Cricket */}
+              <section className="space-y-1.5 pt-5 border-t border-white/10">
+                <h3 className="text-sm font-medium text-white/95">Live Cricket Scores</h3>
+                <p className="text-xs text-white/55 leading-relaxed">
+                  Automatically checks live matches featuring the India Men's Senior National Team
+                  and the IPL every 60 seconds, staying completely blank when no match is live.
+                  Adding <span className="font-mono-tabular text-white/75">CRICKET_API_KEY</span>{' '}
+                  in Secrets is optional—if left empty, Dayboard uses the public live feed automatically.
+                </p>
+              </section>
+            </>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function ToggleSwitch({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`w-10 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer ${
+        checked ? 'bg-sky-400' : 'bg-white/18'
+      }`}
+    >
+      <span
+        className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+          checked ? 'left-5.5' : 'left-0.5'
+        }`}
+      />
+    </button>
+  );
+}
+
+function SliderField({
+  label,
+  value,
+  min,
+  max,
+  suffix,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  suffix: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex justify-between text-xs">
+        <span className="text-white/60">{label}</span>
+        <span className="font-mono-tabular text-white/80">
+          {value}
+          {suffix}
+        </span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full accent-sky-400"
+      />
+    </div>
+  );
+}

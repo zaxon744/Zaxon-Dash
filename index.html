@@ -25,34 +25,61 @@
     </div>
     <script>
       (function () {
-        // Older iOS Safari (iOS 10.3) throws TypeError when fetch() receives referrerPolicy.
-        // Firebase Auth v13 always passes referrerPolicy: 'strict-origin-when-cross-origin',
-        // which causes auth/network-request-failed on iPad 4 unless stripped here before boot.
+        // Object.entries guard for iOS 10.0-10.2 (used by Firebase Auth)
+        try {
+          if (typeof Object.entries !== 'function') {
+            Object.entries = function (obj) {
+              var ownProps = Object.keys(obj);
+              var i = ownProps.length;
+              var resArray = new Array(i);
+              while (i--) {
+                resArray[i] = [ownProps[i], obj[ownProps[i]]];
+              }
+              return resArray;
+            };
+          }
+        } catch (e) {
+          // Ignore shim error
+        }
+
+        // Older iOS Safari (iOS 9/10, including Chrome on iOS 10 WebKit) can throw TypeError
+        // when fetch() receives referrerPolicy or a polyfilled AbortSignal, and Firebase Auth
+        // v13 passes referrerPolicy: 'strict-origin-when-cross-origin' on every API request.
+        // Also always invoke native fetch with window as receiver to avoid Illegal invocation.
         try {
           if (typeof window.fetch === 'function') {
+            var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+            var isLegacyIos = /\bOS (?:9|10)_/.test(ua);
             var supportsReferrerPolicy = false;
-            try {
-              if (typeof Request !== 'undefined' && 'referrerPolicy' in Request.prototype) {
-                new Request(window.location.href, { referrerPolicy: 'strict-origin-when-cross-origin' });
-                supportsReferrerPolicy = true;
+            if (!isLegacyIos) {
+              try {
+                if (typeof Request !== 'undefined' && 'referrerPolicy' in Request.prototype) {
+                  new Request(window.location.href, { referrerPolicy: 'strict-origin-when-cross-origin' });
+                  supportsReferrerPolicy = true;
+                }
+              } catch (e) {
+                supportsReferrerPolicy = false;
               }
-            } catch (e) {
-              supportsReferrerPolicy = false;
             }
             var nativeAbort = typeof window.AbortController === 'function';
-            if (!supportsReferrerPolicy || !nativeAbort) {
+            if (isLegacyIos || !supportsReferrerPolicy || !nativeAbort) {
               var origFetch = window.fetch;
               window.fetch = function (input, init) {
-                if (init && typeof init === 'object') {
+                if (arguments.length < 2 || init === undefined || init === null) {
+                  return origFetch.call(window, input);
+                }
+                if (typeof init === 'object') {
+                  var stripRef = isLegacyIos || !supportsReferrerPolicy;
+                  var stripSig = !nativeAbort;
                   var needsClone =
-                    (!supportsReferrerPolicy && 'referrerPolicy' in init) ||
-                    (!nativeAbort && 'signal' in init);
+                    (stripRef && 'referrerPolicy' in init) ||
+                    (stripSig && 'signal' in init);
                   if (needsClone) {
                     var cleanInit = {};
                     for (var key in init) {
                       if (!Object.prototype.hasOwnProperty.call(init, key)) continue;
-                      if (!supportsReferrerPolicy && key === 'referrerPolicy') continue;
-                      if (!nativeAbort && key === 'signal') continue;
+                      if (stripRef && key === 'referrerPolicy') continue;
+                      if (stripSig && key === 'signal') continue;
                       cleanInit[key] = init[key];
                     }
                     return origFetch.call(window, input, cleanInit);
@@ -63,7 +90,7 @@
             }
           }
         } catch (e) {
-          // Ignore shim errors and keep default fetch
+          // Ignore shim error and keep default fetch
         }
 
         function showBootError(text) {

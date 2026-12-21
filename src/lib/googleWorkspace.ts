@@ -69,11 +69,13 @@ export function formatGoogleAuthError(err: unknown): string {
     case 'auth/operation-not-allowed':
       return 'Google sign-in is disabled in Firebase Authentication settings.';
     case 'auth/network-request-failed': {
-      const detail =
-        authErr?.message && !authErr.message.includes('network-request-failed')
-          ? ` (${authErr.message.slice(0, 140)})`
+      const customMsg = (authErr as { customData?: { message?: string } } | null)?.customData?.message;
+      const rawDetail = customMsg || authErr?.message || '';
+      const cleanDetail =
+        rawDetail && rawDetail !== 'Firebase: Error (auth/network-request-failed).'
+          ? ` (${rawDetail.slice(0, 160)})`
           : '';
-      return `Network error while contacting Google. Please check your connection and try again.${detail}`;
+      return `Network error while contacting Google. Please check your connection and try again.${cleanDetail}`;
     }
     case 'auth/invalid-api-key':
     case 'auth/app-not-authorized':

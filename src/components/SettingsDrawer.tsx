@@ -37,7 +37,14 @@ import {
 import { searchCitiesDirect } from '../utils/location';
 import { extractSpotifyEmbedUrl } from '../utils/storage';
 
-export type SettingsTab = 'general' | 'layout' | 'wallpapers' | 'connections';
+export type SettingsTab = 'general' | 'layout' | 'wallpapers' | 'schedule' | 'connections';
+
+function formatDuration(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s === 0 ? `${m}m` : `${m}m ${s}s`;
+}
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -88,6 +95,7 @@ interface SettingsDrawerProps {
   onSpotifyPkceConnected: () => void;
   onSpotifyPkceDisconnected: () => void;
   onRefreshCalendar: () => void;
+  onPreviewSleep: () => void;
 }
 
 export function SettingsDrawer({
@@ -131,6 +139,7 @@ export function SettingsDrawer({
   onSpotifyPkceConnected,
   onSpotifyPkceDisconnected,
   onRefreshCalendar,
+  onPreviewSleep,
 }: SettingsDrawerProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [selectedWidget, setSelectedWidget] = useState<WidgetId>('clock');
@@ -436,6 +445,7 @@ export function SettingsDrawer({
     { id: 'general', label: 'General' },
     { id: 'layout', label: 'Layout' },
     { id: 'wallpapers', label: 'Wallpapers' },
+    { id: 'schedule', label: 'Schedule' },
     { id: 'connections', label: 'Connections' },
   ];
 
@@ -958,7 +968,8 @@ export function SettingsDrawer({
                 )}
               </section>
 
-              {/* Google Photos (Official Picker API) */}
+              {/* Google Photos (Official Picker API — hidden when Personal Auto-Sync provides album) */}
+              {!(personalStatus?.drive && personalStatus.authorized) && (
               <section className="space-y-3 pt-4 border-t border-white/10">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-medium text-white/90">Google Photos Albums</h3>
@@ -1090,10 +1101,15 @@ export function SettingsDrawer({
                   </div>
                 )}
               </section>
+              )}
 
               <section className="space-y-3 pt-4 border-t border-white/10">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-medium text-white/90">Google Drive Albums</h3>
+                  <h3 className="text-sm font-medium text-white/90">
+                    {personalStatus?.photosSource === 'google-photos' && personalStatus.authorized
+                      ? 'Shared Photo Album'
+                      : 'Google Drive Albums'}
+                  </h3>
                   {(googleUserLabel || (personalStatus?.drive && personalStatus.authorized)) && (
                     <span className="text-xs text-white/50 tabular-nums">
                       {driveLoading ? 'Loading…' : `${drivePhotoCount} photos`}
@@ -1129,14 +1145,6 @@ export function SettingsDrawer({
                         Refresh
                       </button>
                     </div>
-                    <SliderField
-                      label="Slide Interval"
-                      value={settings.albumIntervalSec}
-                      min={10}
-                      max={180}
-                      suffix="s"
-                      onChange={(v) => onChangeSettings({ ...settings, albumIntervalSec: v })}
-                    />
                   </div>
                 ) : !googleUserLabel ? (
                   <div className="space-y-2.5">
@@ -1206,6 +1214,150 @@ export function SettingsDrawer({
                     )}
                   </div>
                 )}
+              </section>
+
+              {/* Album Photo Frame Display Settings */}
+              <section className="space-y-3 pt-4 border-t border-white/10">
+                <h3 className="text-sm font-medium text-white/90">Photo Frame Display</h3>
+
+                <SliderField
+                  label="Display Duration"
+                  value={settings.albumIntervalSec}
+                  min={10}
+                  max={1800}
+                  step={10}
+                  suffix=""
+                  formatValue={formatDuration}
+                  mono
+                  onChange={(v) => onChangeSettings({ ...settings, albumIntervalSec: v })}
+                />
+
+                <SliderField
+                  label="Photo Brightness"
+                  value={settings.albumBrightness}
+                  min={35}
+                  max={100}
+                  suffix="%"
+                  mono
+                  onChange={(v) => onChangeSettings({ ...settings, albumBrightness: v })}
+                />
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-white/65">Photo fit</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {([
+                      ['cover', 'Fill screen'],
+                      ['contain', 'Original ratio'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, albumFit: val })}
+                        className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer ${
+                          settings.albumFit === val
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {settings.albumFit === 'contain' && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-white/65">Side fill</span>
+                    <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                      {([
+                        ['dark', 'Dark'],
+                        ['blur', 'Soft blur'],
+                      ] as const).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => onChangeSettings({ ...settings, albumBackdrop: val })}
+                          className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer ${
+                            settings.albumBackdrop === val
+                              ? 'bg-white text-slate-950 font-medium'
+                              : 'text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-white/65">Order</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {([
+                      ['sequential', 'In order'],
+                      ['shuffle', 'Shuffle'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, albumOrder: val })}
+                        className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer ${
+                          settings.albumOrder === val
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-white/65">Motion</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {([
+                      ['drift', 'Gentle pan'],
+                      ['static', 'Still'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, albumMotion: val })}
+                        className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer ${
+                          settings.albumMotion === val
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-white/65">Transition</span>
+                  <div className="flex gap-1 p-0.5 bg-white/8 rounded-md">
+                    {([
+                      ['fade', 'Fade'],
+                      ['none', 'Cut'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => onChangeSettings({ ...settings, albumTransition: val })}
+                        className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer ${
+                          settings.albumTransition === val
+                            ? 'bg-white text-slate-950 font-medium'
+                            : 'text-white/70 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </section>
 
               <section className="space-y-3 pt-4 border-t border-white/10">
@@ -1284,6 +1436,92 @@ export function SettingsDrawer({
             </>
           )}
 
+          {tab === 'schedule' && (
+            <>
+              <section className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-medium text-white/95">Sleep Schedule</h3>
+                    <p className="text-xs text-white/55 mt-0.5 leading-relaxed">
+                      Dims the display to black during sleep hours and floats a large low-brightness clock across the screen.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={settings.sleepEnabled}
+                    onChange={(v) => onChangeSettings({ ...settings, sleepEnabled: v })}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-2">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="sleep-start-time"
+                      className="block text-xs text-white/65"
+                    >
+                      Sleep starts
+                    </label>
+                    <input
+                      id="sleep-start-time"
+                      type="time"
+                      value={settings.sleepStart}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
+                          onChangeSettings({ ...settings, sleepStart: val });
+                        }
+                      }}
+                      className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:border-white/40"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="sleep-end-time"
+                      className="block text-xs text-white/65"
+                    >
+                      Wake up
+                    </label>
+                    <input
+                      id="sleep-end-time"
+                      type="time"
+                      value={settings.sleepEnd}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
+                          onChangeSettings({ ...settings, sleepEnd: val });
+                        }
+                      }}
+                      className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-2 text-sm font-mono-tabular text-white focus:outline-none focus:border-white/40"
+                    />
+                  </div>
+                </div>
+
+                <SliderField
+                  label="Sleep Clock Brightness"
+                  value={settings.sleepBrightness}
+                  min={8}
+                  max={45}
+                  suffix="%"
+                  mono
+                  onChange={(v) => onChangeSettings({ ...settings, sleepBrightness: v })}
+                />
+
+                <div className="pt-2 space-y-2">
+                  <button
+                    type="button"
+                    onClick={onPreviewSleep}
+                    className="w-full py-2 px-3 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    Preview Sleep Mode
+                  </button>
+                  <p className="text-[11px] text-white/45 leading-relaxed">
+                    Tap anywhere on the sleep screen to wake the dashboard for 60 seconds.
+                  </p>
+                </div>
+              </section>
+            </>
+          )}
+
           {tab === 'connections' && (
             <>
               {/* Personal Auto-Sync (Zero Login on iPad 4 / Mini 2) */}
@@ -1351,7 +1589,8 @@ export function SettingsDrawer({
                 </section>
               )}
 
-              {/* Google Account (Calendar & Drive Albums) */}
+              {/* Google Account (hidden when Personal Auto-Sync is active) */}
+              {!(personalStatus?.personalMode && personalStatus.authorized) && (
               <section className="space-y-3">
                 <h3 className="text-sm font-medium text-white/95">Google Account</h3>
                 <p className="text-xs text-white/55 leading-relaxed">
@@ -1438,57 +1677,62 @@ export function SettingsDrawer({
                   {calendarNotice && <p className="text-xs text-sky-300">{calendarNotice}</p>}
                 </div>
               </section>
+              )}
 
               {/* Spotify */}
               <section className="space-y-3 pt-5 border-t border-white/10">
                 <h3 className="text-sm font-medium text-white/95">Spotify</h3>
-                <p className="text-xs text-white/55 leading-relaxed">
-                  Paste any Spotify playlist, album, or track link to embed the official player
-                  immediately—or connect your Spotify account for live Now Playing controls.
-                </p>
+                {spotifyMode === 'personal' ? (
+                  <p className="text-xs text-white/60 leading-relaxed">
+                    Connected via Personal Auto-Sync (displays only while music is playing).
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-xs text-white/55 leading-relaxed">
+                      Paste any Spotify playlist, album, or track link to embed the official player
+                      immediately—or connect your Spotify account for live Now Playing controls.
+                    </p>
 
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    value={spotifyDraft}
-                    onChange={(e) => setSpotifyDraft(e.target.value)}
-                    placeholder="https://open.spotify.com/playlist/..."
-                    className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-sky-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveSpotifyEmbed}
-                    className="px-3 py-2 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
-                  >
-                    Apply
-                  </button>
-                </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={spotifyDraft}
+                        onChange={(e) => setSpotifyDraft(e.target.value)}
+                        placeholder="https://open.spotify.com/playlist/..."
+                        className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-sky-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveSpotifyEmbed}
+                        className="px-3 py-2 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                      >
+                        Apply
+                      </button>
+                    </div>
 
-                <div className="flex items-center gap-2 pt-1">
-                  {spotifyMode === 'personal' ? (
-                    <span className="text-xs text-white/70">
-                      Connected via Personal Auto-Sync (displays only while music is playing).
-                    </span>
-                  ) : spotifyConnected ? (
-                    <button
-                      type="button"
-                      onClick={handleDisconnectSpotify}
-                      className="px-3.5 py-2 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
-                    >
-                      Disconnect Spotify Account
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleConnectSpotify}
-                      disabled={spotifyConnecting}
-                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <ExternalLink size={13} />
-                      {spotifyConnecting ? 'Connecting…' : 'Connect Spotify Account'}
-                    </button>
-                  )}
-                </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      {spotifyConnected ? (
+                        <button
+                          type="button"
+                          onClick={handleDisconnectSpotify}
+                          className="px-3.5 py-2 rounded-md bg-white/12 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
+                        >
+                          Disconnect Spotify Account
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleConnectSpotify}
+                          disabled={spotifyConnecting}
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          <ExternalLink size={13} />
+                          {spotifyConnecting ? 'Connecting…' : 'Connect Spotify Account'}
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
 
                 {!spotifyConfigured && !spotifyConnected && (
                   <div className="rounded-lg border border-white/10 bg-white/4 p-3 space-y-2.5 text-xs">
@@ -1558,7 +1802,7 @@ export function SettingsDrawer({
                   Automatically checks live matches featuring the India Men's Senior National Team
                   and the IPL every 60 seconds, staying completely blank when no match is live.
                   Adding <span className="font-mono-tabular text-white/75">CRICKET_API_KEY</span>{' '}
-                  in Secrets is optional—if left empty, Dayboard uses the public live feed automatically.
+                  in Netlify Environment Variables is optional—when empty, it uses the public live feed automatically.
                 </p>
               </section>
             </>
@@ -1600,14 +1844,20 @@ function SliderField({
   value,
   min,
   max,
+  step = 1,
   suffix,
+  formatValue,
+  mono = false,
   onChange,
 }: {
   label: string;
   value: number;
   min: number;
   max: number;
+  step?: number;
   suffix: string;
+  formatValue?: (v: number) => string;
+  mono?: boolean;
   onChange: (v: number) => void;
 }) {
   return (
@@ -1615,17 +1865,17 @@ function SliderField({
       <div className="flex justify-between text-xs">
         <span className="text-white/60">{label}</span>
         <span className="font-mono-tabular text-white/80">
-          {value}
-          {suffix}
+          {formatValue ? formatValue(value) : `${value}${suffix}`}
         </span>
       </div>
       <input
         type="range"
         min={min}
         max={max}
+        step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full accent-sky-400"
+        className={`w-full ${mono ? 'accent-white' : 'accent-sky-400'}`}
       />
     </div>
   );

@@ -96,6 +96,23 @@ export function loadSettings(): DashboardSettings {
       ...parsed,
       weatherDays: clampInt(parsed.weatherDays, 1, 7, DEFAULT_SETTINGS.weatherDays),
       calendarDays: clampInt(parsed.calendarDays, 1, 14, DEFAULT_SETTINGS.calendarDays),
+      albumIntervalSec: clampInt(parsed.albumIntervalSec, 10, 1800, DEFAULT_SETTINGS.albumIntervalSec),
+      albumFit: parsed.albumFit === 'contain' ? 'contain' : 'cover',
+      albumOrder: parsed.albumOrder === 'shuffle' ? 'shuffle' : 'sequential',
+      albumMotion: parsed.albumMotion === 'static' ? 'static' : 'drift',
+      albumTransition: parsed.albumTransition === 'none' ? 'none' : 'fade',
+      albumBackdrop: parsed.albumBackdrop === 'blur' ? 'blur' : 'dark',
+      albumBrightness: clampInt(parsed.albumBrightness, 35, 100, DEFAULT_SETTINGS.albumBrightness),
+      sleepEnabled: typeof parsed.sleepEnabled === 'boolean' ? parsed.sleepEnabled : DEFAULT_SETTINGS.sleepEnabled,
+      sleepStart:
+        typeof parsed.sleepStart === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(parsed.sleepStart)
+          ? parsed.sleepStart
+          : DEFAULT_SETTINGS.sleepStart,
+      sleepEnd:
+        typeof parsed.sleepEnd === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(parsed.sleepEnd)
+          ? parsed.sleepEnd
+          : DEFAULT_SETTINGS.sleepEnd,
+      sleepBrightness: clampInt(parsed.sleepBrightness, 8, 45, DEFAULT_SETTINGS.sleepBrightness),
       autoLocation,
       location,
       spotifyClientId: typeof parsed.spotifyClientId === 'string' ? parsed.spotifyClientId : '',

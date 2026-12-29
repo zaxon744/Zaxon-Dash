@@ -1,3 +1,4 @@
 /api/personal/* /.netlify/functions/personal/:splat 200!
+/api/cricket/live /.netlify/functions/cricket 200!
 /auth-callback.html /auth-callback.html 200
 /* /index.html 200

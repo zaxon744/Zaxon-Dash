@@ -64,6 +64,16 @@ export interface DashboardSettings {
   scrimOpacity: number; // 0.1 - 0.85
   matrixSpeed: 'slow' | 'normal';
   albumIntervalSec: number;
+  albumFit: 'cover' | 'contain';
+  albumOrder: 'sequential' | 'shuffle';
+  albumMotion: 'drift' | 'static';
+  albumTransition: 'fade' | 'none';
+  albumBackdrop: 'dark' | 'blur';
+  albumBrightness: number; // 35 - 100
+  sleepEnabled: boolean;
+  sleepStart: string; // HH:MM 24h
+  sleepEnd: string; // HH:MM 24h
+  sleepBrightness: number; // 8 - 45
   customPhotos: CustomPhoto[];
   googleCalendarIcalUrl: string;
   googleDriveAlbumId: string;
@@ -293,6 +303,16 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   scrimOpacity: 0.34,
   matrixSpeed: 'normal',
   albumIntervalSec: 30,
+  albumFit: 'cover',
+  albumOrder: 'sequential',
+  albumMotion: 'drift',
+  albumTransition: 'fade',
+  albumBackdrop: 'dark',
+  albumBrightness: 100,
+  sleepEnabled: false,
+  sleepStart: '23:00',
+  sleepEnd: '06:30',
+  sleepBrightness: 18,
   customPhotos: [],
   googleCalendarIcalUrl: '',
   googleDriveAlbumId: 'all',

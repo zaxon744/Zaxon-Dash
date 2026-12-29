@@ -11,6 +11,12 @@ interface WallpaperLayerProps {
   drivePhotos: CustomPhoto[];
   googlePhotos: CustomPhoto[];
   albumIntervalSec: number;
+  albumFit?: 'cover' | 'contain';
+  albumOrder?: 'sequential' | 'shuffle';
+  albumMotion?: 'drift' | 'static';
+  albumTransition?: 'fade' | 'none';
+  albumBackdrop?: 'dark' | 'blur';
+  albumBrightness?: number;
 }
 
 const MATRIX_CHARS = 'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEF';
@@ -202,10 +208,19 @@ export function WallpaperLayer({
   drivePhotos,
   googlePhotos,
   albumIntervalSec,
+  albumFit = 'cover',
+  albumOrder = 'sequential',
+  albumMotion = 'drift',
+  albumTransition = 'fade',
+  albumBackdrop = 'dark',
+  albumBrightness = 100,
 }: WallpaperLayerProps) {
   const def = getWallpaperById(wallpaperId);
   const [albumIndex, setAlbumIndex] = useState(0);
+  const [prevPhoto, setPrevPhoto] = useState<CustomPhoto | null>(null);
+  const [fadingIn, setFadingIn] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [shuffleOrder, setShuffleOrder] = useState<number[]>([]);
 
   const isSlideshow =
     wallpaperId === 'google-photos' ||
@@ -220,6 +235,61 @@ export function WallpaperLayer({
         : wallpaperId === 'custom-album'
           ? customPhotos
           : [];
+
+  // Recompute Fisher-Yates shuffle order when photo list length or order mode changes
+  useEffect(() => {
+    const len = slideshowPhotos.length;
+    if (len === 0) {
+      setShuffleOrder([]);
+      return;
+    }
+    const indices = Array.from({ length: len }, (_, i) => i);
+    if (albumOrder === 'shuffle' && len > 1) {
+      for (let i = len - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = indices[i];
+        indices[i] = indices[j];
+        indices[j] = tmp;
+      }
+    }
+    setShuffleOrder(indices);
+    setAlbumIndex(0);
+  }, [slideshowPhotos.length, albumOrder, wallpaperId]);
+
+  const activePhoto =
+    slideshowPhotos.length > 0
+      ? slideshowPhotos[
+          (shuffleOrder.length === slideshowPhotos.length
+            ? shuffleOrder[albumIndex % shuffleOrder.length]
+            : albumIndex % slideshowPhotos.length)
+        ] || null
+      : null;
+
+  const activePhotoRef = useRef<CustomPhoto | null>(null);
+  useEffect(() => {
+    if (activePhoto && activePhotoRef.current && activePhotoRef.current.id !== activePhoto.id) {
+      if (albumTransition === 'fade') {
+        const previous = activePhotoRef.current;
+        setPrevPhoto(previous);
+        setFadingIn(false);
+        const raf = window.requestAnimationFrame(() => {
+          setFadingIn(true);
+        });
+        const clearTimer = window.setTimeout(() => {
+          setPrevPhoto(null);
+          setFadingIn(false);
+        }, 950);
+        activePhotoRef.current = activePhoto;
+        return () => {
+          window.cancelAnimationFrame(raf);
+          window.clearTimeout(clearTimer);
+        };
+      }
+      setPrevPhoto(null);
+      setFadingIn(false);
+    }
+    activePhotoRef.current = activePhoto;
+  }, [activePhoto, albumTransition]);
 
   useEffect(() => {
     setImgFailed(false);
@@ -236,8 +306,15 @@ export function WallpaperLayer({
     return () => window.clearInterval(timer);
   }, [isSlideshow, slideshowPhotos.length, albumIntervalSec]);
 
-  const activePhoto =
-    slideshowPhotos.length > 0 ? slideshowPhotos[albumIndex % slideshowPhotos.length] : null;
+  const clampedBrightness = Math.max(0.35, Math.min(1, albumBrightness / 100));
+  const useBlurBackdrop = albumFit === 'contain' && albumBackdrop === 'blur' && !legacyMode;
+  const imgFitClass = albumFit === 'contain' ? 'object-contain' : 'object-cover';
+  const getMotionClass = (idx: number) =>
+    albumMotion === 'drift' && albumFit === 'cover'
+      ? idx % 2 === 0
+        ? 'wp-drift-a'
+        : 'wp-drift-b'
+      : '';
 
   return (
     <div
@@ -301,16 +378,49 @@ export function WallpaperLayer({
       {isSlideshow && (
         <div className="absolute top-0 left-0 w-full h-full bg-[#07090d] overflow-hidden">
           {activePhoto && !imgFailed ? (
-            <img
-              key={activePhoto.id}
-              src={activePhoto.url}
-              alt={activePhoto.name}
-              referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-              className={`absolute top-0 left-0 w-full h-full object-cover transition-opacity duration-700 ${
-                albumIndex % 2 === 0 ? 'wp-drift-a' : 'wp-drift-b'
-              }`}
-            />
+            <>
+              {useBlurBackdrop && (
+                <img
+                  key={`bg-${activePhoto.id}`}
+                  src={activePhoto.url}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  aria-hidden="true"
+                  className="absolute top-0 left-0 w-full h-full object-cover"
+                  style={{
+                    opacity: clampedBrightness * 0.45,
+                    filter: 'blur(26px)',
+                    transform: 'scale(1.12)',
+                  }}
+                />
+              )}
+              {prevPhoto && albumTransition === 'fade' && (
+                <img
+                  key={`prev-${prevPhoto.id}`}
+                  src={prevPhoto.url}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  aria-hidden="true"
+                  className={`absolute top-0 left-0 w-full h-full ${imgFitClass}`}
+                  style={{
+                    opacity: fadingIn ? 0 : clampedBrightness,
+                    transition: 'opacity 900ms ease',
+                  }}
+                />
+              )}
+              <img
+                key={activePhoto.id}
+                src={activePhoto.url}
+                alt={activePhoto.name}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className={`absolute top-0 left-0 w-full h-full ${imgFitClass} ${getMotionClass(albumIndex)}`}
+                style={{
+                  opacity: clampedBrightness,
+                  transition: albumTransition === 'fade' ? 'opacity 900ms ease' : undefined,
+                }}
+              />
+            </>
           ) : (
             <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-[#0f172a] via-[#090d16] to-[#04060a]">
               <div className="absolute -top-[20%] -left-[10%] w-[65vw] h-[65vw] rounded-full wp-obsidian-orb-1" />

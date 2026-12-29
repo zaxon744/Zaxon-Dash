@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DraggableWidget } from './components/DraggableWidget';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
+import { SleepOverlay } from './components/SleepOverlay';
 import { WallpaperLayer } from './components/WallpaperLayer';
 import { CalendarWidget } from './components/widgets/CalendarWidget';
 import { ClockWidget } from './components/widgets/ClockWidget';
@@ -96,6 +97,49 @@ function detectViewportOrientation(): 'landscape' | 'portrait' {
   return window.innerWidth >= window.innerHeight ? 'landscape' : 'portrait';
 }
 
+function parseHhMmToMinutes(value: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function isWithinSleepSchedule(
+  now: Date,
+  startStr: string,
+  endStr: string,
+  timezone?: string,
+): boolean {
+  const startMin = parseHhMmToMinutes(startStr);
+  const endMin = parseHhMmToMinutes(endStr);
+  if (startMin === null || endMin === null || startMin === endMin) return false;
+
+  let currentMin: number;
+  try {
+    if (timezone) {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: timezone,
+      }).formatToParts(now);
+      const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? now.getHours());
+      const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? now.getMinutes());
+      currentMin = (hh % 24) * 60 + mm;
+    } else {
+      currentMin = now.getHours() * 60 + now.getMinutes();
+    }
+  } catch {
+    currentMin = now.getHours() * 60 + now.getMinutes();
+  }
+
+  // Overnight window (e.g. 23:00 -> 06:30)
+  if (startMin > endMin) {
+    return currentMin >= startMin || currentMin < endMin;
+  }
+  // Same-day window (e.g. 13:00 -> 15:00)
+  return currentMin >= startMin && currentMin < endMin;
+}
+
 export default function App() {
   const [settings, setSettings] = useState<DashboardSettings>(() => loadSettings());
   const [viewportOri, setViewportOri] = useState<'landscape' | 'portrait'>(() =>
@@ -105,6 +149,9 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [editMode, setEditMode] = useState(false);
   const [selectedWidget, setSelectedWidget] = useState<WidgetId>('clock');
+  const [sleepPreview, setSleepPreview] = useState(false);
+  const [sleepWakeUntil, setSleepWakeUntil] = useState(0);
+  const [sleepNow, setSleepNow] = useState(() => new Date());
 
   // Google Workspace Auth & Data (access token strictly in-memory)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -578,6 +625,12 @@ export default function App() {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
+  }, []);
+
+  // Periodic check for Sleep Schedule transitions
+  useEffect(() => {
+    const timer = window.setInterval(() => setSleepNow(new Date()), 15 * 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Auto-detect current location on boot when autoLocation is enabled
@@ -1071,6 +1124,12 @@ export default function App() {
         : '';
   const googleUserLabel = googleUser ? googleUser.displayName || googleUser.email || 'Google Account' : null;
   const spotifyPlaying = Boolean(spotifyConnected && nowPlaying?.isPlaying && nowPlaying?.track);
+  const activeTimezone = settings.autoLocation ? undefined : settings.location.timezone || undefined;
+  const sleepActive =
+    sleepPreview ||
+    (settings.sleepEnabled &&
+      sleepNow.getTime() >= sleepWakeUntil &&
+      isWithinSleepSchedule(sleepNow, settings.sleepStart, settings.sleepEnd, activeTimezone));
 
   return (
     <div
@@ -1088,6 +1147,12 @@ export default function App() {
         drivePhotos={activeDrivePhotos}
         googlePhotos={googlePhotos}
         albumIntervalSec={settings.albumIntervalSec}
+        albumFit={settings.albumFit}
+        albumOrder={settings.albumOrder}
+        albumMotion={settings.albumMotion}
+        albumTransition={settings.albumTransition}
+        albumBackdrop={settings.albumBackdrop}
+        albumBrightness={settings.albumBrightness}
       />
 
       {/* Customizable Freeform Widget Canvas */}
@@ -1361,7 +1426,30 @@ export default function App() {
         onSpotifyPkceConnected={handleSpotifyPkceConnected}
         onSpotifyPkceDisconnected={handleSpotifyPkceDisconnected}
         onRefreshCalendar={fetchCalendar}
+        onPreviewSleep={() => {
+          setSettingsOpen(false);
+          setEditMode(false);
+          setSleepPreview(true);
+        }}
       />
+
+      {/* Sleep Schedule Overlay */}
+      {sleepActive && (
+        <SleepOverlay
+          clock24h={settings.clock24h}
+          showSeconds={settings.showSeconds}
+          timezone={activeTimezone}
+          brightness={settings.sleepBrightness}
+          onWake={() => {
+            if (sleepPreview) {
+              setSleepPreview(false);
+            } else {
+              setSleepWakeUntil(Date.now() + 60 * 1000);
+              setSleepNow(new Date());
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

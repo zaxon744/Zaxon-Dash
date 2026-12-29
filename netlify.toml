@@ -3,9 +3,12 @@
   publish = "dist"
   functions = "netlify/functions"
 
+[functions]
+  node_bundler = "esbuild"
+
 [[redirects]]
   from = "/api/personal/*"
-  to = "/.netlify/functions/personal"
+  to = "/.netlify/functions/personal/:splat"
   status = 200
   force = true
 

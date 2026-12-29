@@ -14,6 +14,7 @@ interface CalendarWidgetProps {
   clock24h: boolean;
   googleSigningIn: boolean;
   googleNotice?: string | null;
+  accessKeyRequired?: boolean;
   onGoogleSignIn: () => void;
   onOpenConnections: () => void;
 }
@@ -73,6 +74,7 @@ export function CalendarWidget({
   clock24h,
   googleSigningIn,
   googleNotice,
+  accessKeyRequired = false,
   onGoogleSignIn,
   onOpenConnections,
 }: CalendarWidgetProps) {
@@ -119,6 +121,29 @@ export function CalendarWidget({
       </div>
 
       {!connected ? (
+        accessKeyRequired ? (
+          <div className="flex-1 flex flex-col items-start justify-center gap-3 py-2">
+            <div className="flex items-center gap-2 text-white/85">
+              <CalendarDays size={16} strokeWidth={1.6} className="shrink-0" />
+              <span style={{ fontSize: `${Math.max(12, Math.round(14 * scale))}px` }}>
+                Access key required
+              </span>
+            </div>
+            <p
+              className="text-white/55 leading-relaxed max-w-xs"
+              style={{ fontSize: `${Math.max(11, Math.round(12 * scale))}px` }}
+            >
+              Enter your personal dashboard key once in Settings to load your calendar, Drive photos, and Spotify.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenConnections}
+              className="px-3.5 py-2 text-xs font-medium text-slate-950 bg-white hover:bg-white/90 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Settings
+            </button>
+          </div>
+        ) : (
         <div className="flex-1 flex flex-col items-start justify-center gap-3 py-2">
           <div className="flex items-center gap-2 text-white/80">
             <CalendarDays size={16} strokeWidth={1.6} className="shrink-0" />
@@ -152,6 +177,7 @@ export function CalendarWidget({
             </p>
           )}
         </div>
+        )
       ) : loading && events.length === 0 ? (
         <div className="flex-1 flex flex-col gap-3 pt-3">
           {[0, 1, 2].map((i) => (

@@ -61,7 +61,35 @@ import {
   fetchWeatherDirect,
   hasValidLocation,
 } from './utils/location';
-import { loadSettings, saveSettings } from './utils/storage';
+import { loadAccessKey, loadSettings, saveAccessKey, saveSettings } from './utils/storage';
+
+interface PersonalStatus {
+  personalMode: boolean;
+  authRequired: boolean;
+  authorized: boolean;
+  calendar: boolean;
+  spotify: boolean;
+  drive: boolean;
+  photosSource?: 'google-photos' | 'google-drive' | null;
+}
+
+function readInitialAccessKey(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = (params.get('key') || '').trim();
+    if (fromUrl) {
+      saveAccessKey(fromUrl);
+      params.delete('key');
+      const qs = params.toString();
+      const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+      return fromUrl;
+    }
+  } catch {
+    // Fallback to stored key on restricted browsers
+  }
+  return loadAccessKey();
+}
 
 function detectViewportOrientation(): 'landscape' | 'portrait' {
   if (typeof window === 'undefined') return 'landscape';
@@ -112,9 +140,14 @@ export default function App() {
 
   const [cricketMatches, setCricketMatches] = useState<LiveCricketMatch[]>([]);
 
+  const [personalAccessKey, setPersonalAccessKey] = useState<string>(() => readInitialAccessKey());
+  const [personalStatus, setPersonalStatus] = useState<PersonalStatus | null>(null);
+  const [personalDrivePhotos, setPersonalDrivePhotos] = useState<CustomPhoto[]>([]);
+  const [personalDriveLoading, setPersonalDriveLoading] = useState(false);
+
   const [serverSpotifyAvailable, setServerSpotifyAvailable] = useState(false);
   const [spotifyConfigured, setSpotifyConfigured] = useState(false);
-  const [spotifyMode, setSpotifyMode] = useState<'none' | 'server' | 'pkce'>('none');
+  const [spotifyMode, setSpotifyMode] = useState<'none' | 'server' | 'pkce' | 'personal'>('none');
   const [nowPlaying, setNowPlaying] = useState<SpotifyNowPlaying | null>(null);
   const spotifyConnected = spotifyMode !== 'none';
 
@@ -607,8 +640,106 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [fetchWeather]);
 
-  // Fetch Calendar (Google API when signed in, else optional iCal link)
+  // Check Personal Auto-Sync status (Netlify Functions / Express server env vars)
+  const refreshPersonalStatus = useCallback(async (overrideKey?: string) => {
+    const keyToUse = overrideKey !== undefined ? overrideKey : personalAccessKey;
+    try {
+      const headers: Record<string, string> = {};
+      if (keyToUse) headers['x-dayboard-key'] = keyToUse;
+      const r = await fetch('/api/personal/status', { headers });
+      const contentType = r.headers.get('content-type') || '';
+      if (!r.ok || !contentType.includes('application/json')) {
+        setPersonalStatus(null);
+        return;
+      }
+      const data = (await r.json()) as PersonalStatus;
+      setPersonalStatus(data);
+    } catch {
+      setPersonalStatus(null);
+    }
+  }, [personalAccessKey]);
+
+  useEffect(() => {
+    refreshPersonalStatus();
+  }, [refreshPersonalStatus]);
+
+  const handleSaveAccessKey = useCallback(
+    (nextKey: string) => {
+      const trimmed = nextKey.trim();
+      saveAccessKey(trimmed);
+      setPersonalAccessKey(trimmed);
+      refreshPersonalStatus(trimmed);
+    },
+    [refreshPersonalStatus],
+  );
+
+  // Load personal Google Drive folder photos (plain same-origin image URLs — no blob leaks on iPad 4)
+  const loadPersonalDrivePhotos = useCallback(async () => {
+    if (!personalStatus?.drive || !personalStatus.authorized) {
+      setPersonalDrivePhotos([]);
+      return;
+    }
+    setPersonalDriveLoading(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (personalAccessKey) headers['x-dayboard-key'] = personalAccessKey;
+      const r = await fetch('/api/personal/drive/photos', { headers });
+      const contentType = r.headers.get('content-type') || '';
+      if (!r.ok || !contentType.includes('application/json')) {
+        return;
+      }
+      const data = (await r.json()) as { photos?: CustomPhoto[] };
+      if (Array.isArray(data.photos)) {
+        setPersonalDrivePhotos(data.photos);
+      }
+    } catch {
+      // Keep previously loaded photos on transient network blip
+    } finally {
+      setPersonalDriveLoading(false);
+    }
+  }, [personalStatus, personalAccessKey]);
+
+  useEffect(() => {
+    if (personalStatus?.drive && personalStatus.authorized) {
+      loadPersonalDrivePhotos();
+      const timer = window.setInterval(loadPersonalDrivePhotos, 30 * 60 * 1000);
+      return () => window.clearInterval(timer);
+    }
+    setPersonalDrivePhotos([]);
+  }, [personalStatus?.drive, personalStatus?.authorized, loadPersonalDrivePhotos]);
+
+  // Fetch Calendar (Personal Auto-Sync, Google API when signed in, else optional iCal link)
   const fetchCalendar = useCallback(async () => {
+    if (personalStatus?.calendar && personalStatus.authorized) {
+      setCalendarLoading(true);
+      setCalendarError(null);
+      try {
+        const headers: Record<string, string> = {};
+        if (personalAccessKey) headers['x-dayboard-key'] = personalAccessKey;
+        const tzOffset = new Date().getTimezoneOffset();
+        const r = await fetch(
+          `/api/personal/calendar?days=${encodeURIComponent(String(settings.calendarDays))}&tzOffset=${encodeURIComponent(String(tzOffset))}`,
+          { headers },
+        );
+        const contentType = r.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          setCalendarError('Could not reach personal calendar endpoint.');
+          return;
+        }
+        const data = (await r.json()) as { events?: CalendarEventItem[]; error?: string };
+        if (!r.ok) {
+          setCalendarError(data.error || 'Could not load calendar');
+          return;
+        }
+        setCalendarEvents(Array.isArray(data.events) ? data.events : []);
+      } catch {
+        setCalendarError('Could not reach personal calendar');
+      } finally {
+        setCalendarLoading(false);
+      }
+      return;
+    }
+
     if (googleToken) {
       setCalendarLoading(true);
       setCalendarError(null);
@@ -662,7 +793,7 @@ export default function App() {
     } finally {
       setCalendarLoading(false);
     }
-  }, [googleToken, settings.googleCalendarIcalUrl, settings.calendarDays]);
+  }, [personalStatus, personalAccessKey, googleToken, settings.googleCalendarIcalUrl, settings.calendarDays]);
 
   useEffect(() => {
     fetchCalendar();
@@ -753,8 +884,12 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [fetchCricket]);
 
-  // Spotify status & live playback polling (supports both Express server OAuth and static-host PKCE)
+  // Spotify status & live playback polling (Personal Auto-Sync, Express OAuth, or static PKCE)
   const refreshSpotifyStatus = useCallback(async () => {
+    if (personalStatus?.spotify && personalStatus.authorized) {
+      setSpotifyMode('personal');
+      return;
+    }
     if (hasSpotifyPkceSession()) {
       setSpotifyMode('pkce');
     }
@@ -789,7 +924,7 @@ export default function App() {
         setNowPlaying(null);
       }
     }
-  }, []);
+  }, [personalStatus]);
 
   useEffect(() => {
     refreshSpotifyStatus();
@@ -798,6 +933,24 @@ export default function App() {
   useEffect(() => {
     if (spotifyMode === 'none') return;
     const poll = async () => {
+      if (spotifyMode === 'personal') {
+        try {
+          const headers: Record<string, string> = {};
+          if (personalAccessKey) headers['x-dayboard-key'] = personalAccessKey;
+          const r = await fetch('/api/personal/spotify/now-playing', { headers });
+          if (r.status === 401) {
+            setNowPlaying(null);
+            return;
+          }
+          const contentType = r.headers.get('content-type') || '';
+          if (r.ok && contentType.includes('application/json')) {
+            setNowPlaying((await r.json()) as SpotifyNowPlaying);
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+        return;
+      }
       if (spotifyMode === 'pkce') {
         const res = await fetchSpotifyNowPlayingDirect();
         if (res.unauthorized) {
@@ -827,9 +980,32 @@ export default function App() {
     poll();
     const timer = window.setInterval(poll, 12 * 1000);
     return () => window.clearInterval(timer);
-  }, [spotifyMode]);
+  }, [spotifyMode, personalAccessKey]);
 
   const handleSpotifyControl = async (action: 'play' | 'pause' | 'next' | 'previous') => {
+    if (spotifyMode === 'personal') {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (personalAccessKey) headers['x-dayboard-key'] = personalAccessKey;
+        await fetch('/api/personal/spotify/control', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action }),
+        });
+        window.setTimeout(async () => {
+          const pollHeaders: Record<string, string> = {};
+          if (personalAccessKey) pollHeaders['x-dayboard-key'] = personalAccessKey;
+          const r = await fetch('/api/personal/spotify/now-playing', { headers: pollHeaders });
+          const contentType = r.headers.get('content-type') || '';
+          if (r.ok && contentType.includes('application/json')) {
+            setNowPlaying((await r.json()) as SpotifyNowPlaying);
+          }
+        }, 450);
+      } catch {
+        // Ignore control errors
+      }
+      return;
+    }
     if (spotifyMode === 'pkce') {
       await sendSpotifyControlDirect(action);
       window.setTimeout(async () => {
@@ -878,8 +1054,21 @@ export default function App() {
   };
 
   const selectedCfg = activeLayout[selectedWidget];
-  const calendarConnected = Boolean(googleToken || settings.googleCalendarIcalUrl.trim());
-  const calendarSourceLabel = googleToken ? 'Google' : settings.googleCalendarIcalUrl.trim() ? 'iCal' : '';
+  const personalCalendarActive = Boolean(personalStatus?.calendar && personalStatus.authorized);
+  const personalDriveActive = Boolean(personalStatus?.drive && personalStatus.authorized);
+  const personalAccessKeyRequired = Boolean(personalStatus?.personalMode && !personalStatus.authorized);
+  const activeDrivePhotos = personalDriveActive ? personalDrivePhotos : drivePhotos;
+  const activeDriveLoading = personalDriveActive ? personalDriveLoading : driveLoading;
+  const calendarConnected = Boolean(
+    personalCalendarActive || googleToken || settings.googleCalendarIcalUrl.trim(),
+  );
+  const calendarSourceLabel = personalCalendarActive
+    ? 'Personal'
+    : googleToken
+      ? 'Google'
+      : settings.googleCalendarIcalUrl.trim()
+        ? 'iCal'
+        : '';
   const googleUserLabel = googleUser ? googleUser.displayName || googleUser.email || 'Google Account' : null;
   const spotifyPlaying = Boolean(spotifyConnected && nowPlaying?.isPlaying && nowPlaying?.track);
 
@@ -896,7 +1085,7 @@ export default function App() {
         legacyMode={settings.legacyMode}
         matrixSpeed={settings.matrixSpeed}
         customPhotos={settings.customPhotos}
-        drivePhotos={drivePhotos}
+        drivePhotos={activeDrivePhotos}
         googlePhotos={googlePhotos}
         albumIntervalSec={settings.albumIntervalSec}
       />
@@ -961,6 +1150,7 @@ export default function App() {
             clock24h={settings.clock24h}
             googleSigningIn={googleSigningIn}
             googleNotice={googleNotice}
+            accessKeyRequired={personalAccessKeyRequired}
             onGoogleSignIn={handleGoogleSignIn}
             onOpenConnections={openConnections}
           />
@@ -1144,13 +1334,17 @@ export default function App() {
         rememberedGoogleEmail={rememberedGoogleEmail}
         googleSigningIn={googleSigningIn}
         googleNotice={googleNotice}
+        personalStatus={personalStatus}
+        personalAccessKey={personalAccessKey}
         driveAlbums={driveAlbums}
-        drivePhotoCount={drivePhotos.length}
-        driveLoading={driveLoading}
+        drivePhotoCount={activeDrivePhotos.length}
+        driveLoading={activeDriveLoading}
         googlePhotos={googlePhotos}
         googlePhotosPicking={googlePhotosPicking}
         googlePhotosNotice={googlePhotosNotice}
         googlePhotosErrorKind={googlePhotosErrorKind}
+        onSaveAccessKey={handleSaveAccessKey}
+        onRefreshPersonalDrive={loadPersonalDrivePhotos}
         onUseCurrentLocation={runAutoLocation}
         onPickGooglePhotos={handlePickGooglePhotos}
         onCancelGooglePhotosPick={handleCancelGooglePhotosPick}

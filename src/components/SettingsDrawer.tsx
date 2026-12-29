@@ -48,11 +48,21 @@ interface SettingsDrawerProps {
   serverSpotifyAvailable: boolean;
   spotifyConfigured: boolean;
   spotifyConnected: boolean;
-  spotifyMode: 'none' | 'server' | 'pkce';
+  spotifyMode: 'none' | 'server' | 'pkce' | 'personal';
   googleUserLabel: string | null;
   rememberedGoogleEmail?: string | null;
   googleSigningIn: boolean;
   googleNotice: string | null;
+  personalStatus: {
+    personalMode: boolean;
+    authRequired: boolean;
+    authorized: boolean;
+    calendar: boolean;
+    spotify: boolean;
+    drive: boolean;
+    photosSource?: 'google-photos' | 'google-drive' | null;
+  } | null;
+  personalAccessKey: string;
   driveAlbums: GoogleDriveAlbum[];
   drivePhotoCount: number;
   driveLoading: boolean;
@@ -60,6 +70,8 @@ interface SettingsDrawerProps {
   googlePhotosPicking: boolean;
   googlePhotosNotice: string | null;
   googlePhotosErrorKind: PhotosPickerErrorKind | null;
+  onSaveAccessKey: (key: string) => void;
+  onRefreshPersonalDrive: () => void;
   onUseCurrentLocation: () => void;
   onPickGooglePhotos: () => void;
   onCancelGooglePhotosPick: () => void;
@@ -92,6 +104,8 @@ export function SettingsDrawer({
   rememberedGoogleEmail,
   googleSigningIn,
   googleNotice,
+  personalStatus,
+  personalAccessKey,
   driveAlbums,
   drivePhotoCount,
   driveLoading,
@@ -99,6 +113,8 @@ export function SettingsDrawer({
   googlePhotosPicking,
   googlePhotosNotice,
   googlePhotosErrorKind,
+  onSaveAccessKey,
+  onRefreshPersonalDrive,
   onUseCurrentLocation,
   onPickGooglePhotos,
   onCancelGooglePhotosPick,
@@ -128,6 +144,8 @@ export function SettingsDrawer({
   const [spotifyNotice, setSpotifyNotice] = useState<string | null>(null);
   const [spotifyConnecting, setSpotifyConnecting] = useState(false);
   const [photoUrlDraft, setPhotoUrlDraft] = useState('');
+  const [accessKeyDraft, setAccessKeyDraft] = useState(personalAccessKey);
+  const [accessKeyNotice, setAccessKeyNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -157,6 +175,10 @@ export function SettingsDrawer({
   useEffect(() => {
     setSpotifyClientIdDraft(settings.spotifyClientId);
   }, [settings.spotifyClientId]);
+
+  useEffect(() => {
+    setAccessKeyDraft(personalAccessKey);
+  }, [personalAccessKey]);
 
   // Spotify OAuth popup message listener (supports both server OAuth & public-client PKCE)
   useEffect(() => {
@@ -1072,13 +1094,51 @@ export function SettingsDrawer({
               <section className="space-y-3 pt-4 border-t border-white/10">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-medium text-white/90">Google Drive Albums</h3>
-                  {googleUserLabel && (
+                  {(googleUserLabel || (personalStatus?.drive && personalStatus.authorized)) && (
                     <span className="text-xs text-white/50 tabular-nums">
                       {driveLoading ? 'Loading…' : `${drivePhotoCount} photos`}
                     </span>
                   )}
                 </div>
-                {!googleUserLabel ? (
+                {personalStatus?.drive && personalStatus.authorized ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-white/55 leading-relaxed">
+                      {personalStatus.photosSource === 'google-photos'
+                        ? 'Synced directly from your configured Google Photos shared album link—no sign-in needed on this device.'
+                        : 'Synced directly from your configured Google Drive folder—no sign-in needed on this device.'}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      {settings.wallpaperId !== 'google-album' && (
+                        <button
+                          type="button"
+                          onClick={() => onChangeSettings({ ...settings, wallpaperId: 'google-album' })}
+                          className="px-3 py-1.5 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium cursor-pointer"
+                        >
+                          {personalStatus.photosSource === 'google-photos'
+                            ? 'Use Shared Album'
+                            : 'Use Drive Folder'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onRefreshPersonalDrive}
+                        disabled={driveLoading}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-xs text-white cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw size={12} />
+                        Refresh
+                      </button>
+                    </div>
+                    <SliderField
+                      label="Slide Interval"
+                      value={settings.albumIntervalSec}
+                      min={10}
+                      max={180}
+                      suffix="s"
+                      onChange={(v) => onChangeSettings({ ...settings, albumIntervalSec: v })}
+                    />
+                  </div>
+                ) : !googleUserLabel ? (
                   <div className="space-y-2.5">
                     <p className="text-xs text-white/55">
                       Sign in with Google to rotate photos from your Google Drive albums as your wallpaper.
@@ -1226,6 +1286,71 @@ export function SettingsDrawer({
 
           {tab === 'connections' && (
             <>
+              {/* Personal Auto-Sync (Zero Login on iPad 4 / Mini 2) */}
+              {personalStatus?.personalMode && (
+                <section className="space-y-3 pb-5 border-b border-white/10">
+                  <h3 className="text-sm font-medium text-white/95">Personal Auto-Sync</h3>
+                  <p className="text-xs text-white/55 leading-relaxed">
+                    {personalStatus.authorized
+                      ? 'Active on this device without signing in.'
+                      : 'Enter your dashboard access key to unlock your personal calendar, Drive folder, and Spotify.'}
+                  </p>
+                  {personalStatus.authorized && (
+                    <div className="text-xs text-white/75 space-y-1">
+                      <div>Calendar: {personalStatus.calendar ? 'Connected' : 'Not configured'}</div>
+                      <div>
+                        {personalStatus.photosSource === 'google-photos'
+                          ? 'Google Photos album: Connected'
+                          : `Google Drive folder: ${personalStatus.drive ? 'Connected' : 'Not configured'}`}
+                      </div>
+                      <div>Spotify: {personalStatus.spotify ? 'Connected' : 'Not configured'}</div>
+                    </div>
+                  )}
+                  {(personalStatus.authRequired || personalAccessKey) && (
+                    <div className="space-y-2 pt-1">
+                      <label className="block text-[11px] text-white/60" htmlFor="dayboard-access-key">
+                        Access Key
+                      </label>
+                      <input
+                        id="dayboard-access-key"
+                        type="password"
+                        value={accessKeyDraft}
+                        onChange={(e) => setAccessKeyDraft(e.target.value)}
+                        className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-white/40"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSaveAccessKey(accessKeyDraft);
+                            setAccessKeyNotice(accessKeyDraft.trim() ? 'Access key saved.' : 'Access key cleared.');
+                          }}
+                          className="px-3 py-1.5 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium cursor-pointer"
+                        >
+                          Save Key
+                        </button>
+                        {personalAccessKey && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccessKeyDraft('');
+                              onSaveAccessKey('');
+                              setAccessKeyNotice('Access key cleared.');
+                            }}
+                            className="px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/18 text-xs text-white/80 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      {accessKeyNotice && (
+                        <p className="text-xs text-white/65">{accessKeyNotice}</p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {/* Google Account (Calendar & Drive Albums) */}
               <section className="space-y-3">
                 <h3 className="text-sm font-medium text-white/95">Google Account</h3>
@@ -1340,7 +1465,11 @@ export function SettingsDrawer({
                 </div>
 
                 <div className="flex items-center gap-2 pt-1">
-                  {spotifyConnected ? (
+                  {spotifyMode === 'personal' ? (
+                    <span className="text-xs text-white/70">
+                      Connected via Personal Auto-Sync (displays only while music is playing).
+                    </span>
+                  ) : spotifyConnected ? (
                     <button
                       type="button"
                       onClick={handleDisconnectSpotify}
@@ -1353,7 +1482,7 @@ export function SettingsDrawer({
                       type="button"
                       onClick={handleConnectSpotify}
                       disabled={spotifyConnecting}
-                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#1db954] hover:bg-[#1ed760] text-slate-950 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
                     >
                       <ExternalLink size={13} />
                       {spotifyConnecting ? 'Connecting…' : 'Connect Spotify Account'}

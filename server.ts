@@ -7,6 +7,15 @@ import { createServer as createViteServer } from 'vite';
 import { getLiveIndiaOrIplMatches } from './server/cricketService.ts';
 import { isValidGoogleCalendarIcalUrl, parseTodaysEventsFromIcs } from './server/icalParser.ts';
 import {
+  getPersonalCalendarEvents,
+  getPersonalDriveImage,
+  getPersonalDrivePhotos,
+  getPersonalSpotifyNowPlaying,
+  getPersonalStatus,
+  isPersonalAuthorized,
+  sendPersonalSpotifyControl,
+} from './server/personalService.ts';
+import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   consumeOAuthState,
@@ -184,6 +193,91 @@ app.get('/api/cricket/live', async (_req, res) => {
   } catch {
     res.json({ active: false, matches: [], source: 'none' });
   }
+});
+
+// --- Personal Auto-Sync Mode (zero login on iPad 4 / iPad Mini 2) ---
+function readPersonalAccessKey(req: express.Request): string {
+  const headerVal = req.headers['x-dayboard-key'];
+  if (typeof headerVal === 'string' && headerVal.trim()) return headerVal.trim();
+  const queryVal = req.query['key'];
+  return typeof queryVal === 'string' ? queryVal.trim() : '';
+}
+
+app.get('/api/personal/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getPersonalStatus(readPersonalAccessKey(req)));
+});
+
+app.get('/api/personal/calendar', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isPersonalAuthorized(readPersonalAccessKey(req))) {
+    res.status(401).json({ error: 'Invalid or missing access key.' });
+    return;
+  }
+  const days = Number(req.query['days'] || 1);
+  const rawTz = req.query['tzOffset'];
+  const tzOffset = typeof rawTz === 'string' ? Number(rawTz) : undefined;
+  const result = await getPersonalCalendarEvents(
+    Number.isFinite(days) ? days : 1,
+    typeof tzOffset === 'number' && Number.isFinite(tzOffset) ? tzOffset : undefined,
+  );
+  res.status(result.ok ? 200 : 502).json({
+    events: result.events,
+    error: result.error,
+    updatedAt: new Date().toISOString(),
+  });
+});
+
+app.get('/api/personal/spotify/now-playing', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isPersonalAuthorized(readPersonalAccessKey(req))) {
+    res.status(401).json({ error: 'Invalid or missing access key.' });
+    return;
+  }
+  res.json(await getPersonalSpotifyNowPlaying());
+});
+
+app.post('/api/personal/spotify/control', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isPersonalAuthorized(readPersonalAccessKey(req))) {
+    res.status(401).json({ error: 'Invalid or missing access key.' });
+    return;
+  }
+  const action = typeof req.body?.action === 'string' ? req.body.action : '';
+  const result = await sendPersonalSpotifyControl(action);
+  res.status(result.status === 400 ? 400 : 200).json(result);
+});
+
+app.get('/api/personal/drive/photos', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const key = readPersonalAccessKey(req);
+  if (!isPersonalAuthorized(key)) {
+    res.status(401).json({ error: 'Invalid or missing access key.' });
+    return;
+  }
+  const result = await getPersonalDrivePhotos(key || undefined);
+  res.status(result.ok ? 200 : 502).json({
+    photos: result.photos,
+    error: result.error,
+  });
+});
+
+app.get('/api/personal/drive/image', async (req, res) => {
+  if (!isPersonalAuthorized(readPersonalAccessKey(req))) {
+    res.status(401).type('text/plain').send('Unauthorized');
+    return;
+  }
+  const fileId = typeof req.query['id'] === 'string' ? req.query['id'].trim() : '';
+  const result = await getPersonalDriveImage(fileId);
+  if (!result.ok || !result.data) {
+    res.status(result.status).setHeader('Cache-Control', 'no-store').type('text/plain').send('Image unavailable');
+    return;
+  }
+  res
+    .status(200)
+    .setHeader('Cache-Control', 'private, max-age=3600')
+    .type(result.contentType)
+    .send(result.data);
 });
 
 // --- Google Calendar iCal Feed Proxy (strictly allowlisted to calendar.google.com) ---

@@ -8,6 +8,28 @@ import {
 } from '../types/dashboard';
 
 const STORAGE_KEY = 'dayboard_settings_v1';
+const ACCESS_KEY_STORAGE_KEY = 'dayboard_access_key_v1';
+
+export function loadAccessKey(): string {
+  try {
+    return (window.localStorage.getItem(ACCESS_KEY_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveAccessKey(key: string): void {
+  try {
+    const trimmed = key.trim();
+    if (trimmed) {
+      window.localStorage.setItem(ACCESS_KEY_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(ACCESS_KEY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors on older Safari private browsing
+  }
+}
 
 function mergeLayout(
   saved: Partial<Record<WidgetId, Partial<WidgetConfig>>> | undefined,

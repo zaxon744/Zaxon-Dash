@@ -148,20 +148,30 @@ interface GoogleCalendarApiEvent {
   end?: { date?: string; dateTime?: string };
 }
 
+function toLocalDayKeyFromDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1);
+  const day = String(d.getDate());
+  return `${y}-${m.length < 2 ? '0' + m : m}-${day.length < 2 ? '0' + day : day}`;
+}
+
 export async function fetchTodaysGoogleCalendarEvents(
   accessToken: string,
-  days = 1,
-): Promise<{ events: CalendarEventItem[]; unauthorized: boolean; error?: string }> {
+  days = 3,
+  lookaheadDays = 30,
+): Promise<{ events: CalendarEventItem[]; fallbackDate?: string; unauthorized: boolean; error?: string }> {
   const safeDays = Math.max(1, Math.min(14, Math.round(days)));
+  const safeLookahead = Math.max(0, Math.min(30, Math.round(lookaheadDays)));
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
-  const endDate = new Date(startOfToday);
-  endDate.setDate(endDate.getDate() + safeDays - 1);
-  endDate.setHours(23, 59, 59, 999);
+  const primaryEnd = new Date(startOfToday);
+  primaryEnd.setDate(primaryEnd.getDate() + safeDays);
+  const fetchEnd = new Date(primaryEnd);
+  fetchEnd.setDate(fetchEnd.getDate() + safeLookahead);
 
   const timeMin = encodeURIComponent(startOfToday.toISOString());
-  const timeMax = encodeURIComponent(endDate.toISOString());
-  const maxResults = Math.min(50, safeDays * 15);
+  const timeMax = encodeURIComponent(fetchEnd.toISOString());
+  const maxResults = Math.min(150, (safeDays + safeLookahead) * 10);
 
   try {
     const res = await fetch(
@@ -181,13 +191,13 @@ export async function fetchTodaysGoogleCalendarEvents(
 
     const data = (await res.json()) as { items?: GoogleCalendarApiEvent[] };
     const items = Array.isArray(data.items) ? data.items : [];
-    const events: CalendarEventItem[] = [];
+    const allEvents: CalendarEventItem[] = [];
 
     for (const item of items) {
       if (item.status === 'cancelled') continue;
       const startIso = item.start?.dateTime || item.start?.date;
       if (!startIso) continue;
-      events.push({
+      allEvents.push({
         id: item.id || `${item.summary || 'event'}-${startIso}`,
         title: item.summary || 'Untitled event',
         start: item.start?.dateTime
@@ -203,7 +213,42 @@ export async function fetchTodaysGoogleCalendarEvents(
       });
     }
 
-    return { events, unauthorized: false };
+    const primaryStartMs = startOfToday.getTime();
+    const primaryEndMs = primaryEnd.getTime();
+    const primaryEvents = allEvents.filter((ev) => {
+      const s = new Date(ev.start).getTime();
+      const e = ev.end ? new Date(ev.end).getTime() : s;
+      return e >= primaryStartMs && s < primaryEndMs;
+    });
+    if (primaryEvents.length > 0 || safeLookahead === 0) {
+      return { events: primaryEvents, unauthorized: false };
+    }
+
+    let earliestStartMs = Infinity;
+    for (const ev of allEvents) {
+      const s = new Date(ev.start).getTime();
+      if (s >= primaryEndMs && s < earliestStartMs) {
+        earliestStartMs = s;
+      }
+    }
+    if (!Number.isFinite(earliestStartMs)) {
+      return { events: [], unauthorized: false };
+    }
+    const targetDay = new Date(earliestStartMs);
+    targetDay.setHours(0, 0, 0, 0);
+    const targetEnd = new Date(targetDay);
+    targetEnd.setDate(targetEnd.getDate() + 1);
+    const fallbackEvents = allEvents.filter((ev) => {
+      const s = new Date(ev.start).getTime();
+      const e = ev.end ? new Date(ev.end).getTime() : s;
+      return e >= targetDay.getTime() && s < targetEnd.getTime();
+    });
+
+    return {
+      events: fallbackEvents,
+      fallbackDate: toLocalDayKeyFromDate(targetDay),
+      unauthorized: false,
+    };
   } catch {
     return { events: [], unauthorized: false, error: 'Unable to reach Google Calendar.' };
   }

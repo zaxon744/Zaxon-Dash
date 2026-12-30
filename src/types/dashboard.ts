@@ -48,6 +48,32 @@ export interface CustomPhoto {
   url: string;
 }
 
+export interface ExtraCalendarConfig {
+  id: string;
+  label: string;
+  url: string;
+}
+
+export interface SharedAlbumConfig {
+  id: string;
+  url: string;
+  label?: string;
+}
+
+export interface CalendarFeedStatus {
+  url: string;
+  label?: string;
+  count: number;
+  error?: string;
+}
+
+export interface AlbumFetchStatus {
+  url: string;
+  label?: string;
+  count: number;
+  error?: string;
+}
+
 export interface DashboardSettings {
   orientationMode: OrientationMode;
   clock24h: boolean;
@@ -76,6 +102,8 @@ export interface DashboardSettings {
   sleepBrightness: number; // 8 - 45
   customPhotos: CustomPhoto[];
   googleCalendarIcalUrl: string;
+  extraCalendars: ExtraCalendarConfig[];
+  googlePhotosAlbumUrls: SharedAlbumConfig[];
   googleDriveAlbumId: string;
   spotifyEmbedUrl: string;
   spotifyClientId: string;
@@ -115,6 +143,7 @@ export interface CalendarEventItem {
   end?: string;
   location?: string;
   allDay: boolean;
+  calendarLabel?: string;
 }
 
 export interface LiveCricketMatch {
@@ -288,7 +317,7 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   showDate: true,
   tempUnit: 'C',
   weatherDays: 1,
-  calendarDays: 1,
+  calendarDays: 3,
   autoLocation: true,
   location: {
     name: '',
@@ -315,6 +344,8 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
   sleepBrightness: 18,
   customPhotos: [],
   googleCalendarIcalUrl: '',
+  extraCalendars: [],
+  googlePhotosAlbumUrls: [],
   googleDriveAlbumId: 'all',
   spotifyEmbedUrl: '',
   spotifyClientId: '',

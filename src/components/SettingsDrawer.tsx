@@ -15,7 +15,11 @@ import {
 import { WALLPAPERS } from '../data/wallpapers';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { GOOGLE_PROJECT_ID, type GoogleDriveAlbum, type PhotosPickerErrorKind } from '../lib/googleWorkspace';
-import type { CustomPhoto } from '../types/dashboard';
+import type {
+  AlbumFetchStatus,
+  CalendarFeedStatus,
+  CustomPhoto,
+} from '../types/dashboard';
 import {
   DEFAULT_LANDSCAPE_LAYOUT,
   DEFAULT_PORTRAIT_LAYOUT,
@@ -35,7 +39,13 @@ import {
   getSpotifyPkceRedirectUri,
 } from '../lib/spotifyPkce';
 import { searchCitiesDirect } from '../utils/location';
-import { extractSpotifyEmbedUrl } from '../utils/storage';
+import {
+  extractSpotifyEmbedUrl,
+  isValidGoogleCalendarIcalUrl,
+  isValidGooglePhotosSharedAlbumUrl,
+  MAX_EXTRA_ALBUMS,
+  MAX_EXTRA_CALENDARS,
+} from '../utils/storage';
 
 export type SettingsTab = 'general' | 'layout' | 'wallpapers' | 'schedule' | 'connections';
 
@@ -44,6 +54,16 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return s === 0 ? `${m}m` : `${m}m ${s}s`;
+}
+
+function shortenLink(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const tail = u.pathname.length > 22 ? `…${u.pathname.slice(-16)}` : u.pathname;
+    return `${u.hostname}${tail}`;
+  } catch {
+    return raw.length > 36 ? `${raw.slice(0, 33)}…` : raw;
+  }
 }
 
 interface SettingsDrawerProps {
@@ -73,6 +93,8 @@ interface SettingsDrawerProps {
   driveAlbums: GoogleDriveAlbum[];
   drivePhotoCount: number;
   driveLoading: boolean;
+  albumFetchStatuses: AlbumFetchStatus[];
+  calendarFeedStatuses: CalendarFeedStatus[];
   googlePhotos: CustomPhoto[];
   googlePhotosPicking: boolean;
   googlePhotosNotice: string | null;
@@ -117,6 +139,8 @@ export function SettingsDrawer({
   driveAlbums,
   drivePhotoCount,
   driveLoading,
+  albumFetchStatuses,
+  calendarFeedStatuses,
   googlePhotos,
   googlePhotosPicking,
   googlePhotosNotice,
@@ -153,6 +177,12 @@ export function SettingsDrawer({
   const [spotifyNotice, setSpotifyNotice] = useState<string | null>(null);
   const [spotifyConnecting, setSpotifyConnecting] = useState(false);
   const [photoUrlDraft, setPhotoUrlDraft] = useState('');
+  const [extraAlbumUrlDraft, setExtraAlbumUrlDraft] = useState('');
+  const [extraAlbumLabelDraft, setExtraAlbumLabelDraft] = useState('');
+  const [extraAlbumNotice, setExtraAlbumNotice] = useState<string | null>(null);
+  const [extraCalLabelDraft, setExtraCalLabelDraft] = useState('');
+  const [extraCalUrlDraft, setExtraCalUrlDraft] = useState('');
+  const [extraCalNotice, setExtraCalNotice] = useState<string | null>(null);
   const [accessKeyDraft, setAccessKeyDraft] = useState(personalAccessKey);
   const [accessKeyNotice, setAccessKeyNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -282,6 +312,95 @@ export function SettingsDrawer({
     onChangeSettings({ ...settings, googleCalendarIcalUrl: trimmed });
     setCalendarNotice('Calendar link saved. Syncing events…');
     window.setTimeout(() => onRefreshCalendar(), 100);
+  };
+
+  const handleAddExtraAlbum = () => {
+    const url = extraAlbumUrlDraft.trim();
+    const label = extraAlbumLabelDraft.trim().slice(0, 40);
+    if (!url) {
+      setExtraAlbumNotice('Enter a Google Photos shared album link.');
+      return;
+    }
+    if (!isValidGooglePhotosSharedAlbumUrl(url)) {
+      setExtraAlbumNotice('Enter a valid photos.app.goo.gl or photos.google.com/share/ link.');
+      return;
+    }
+    if (settings.googlePhotosAlbumUrls.length >= MAX_EXTRA_ALBUMS) {
+      setExtraAlbumNotice(`Maximum of ${MAX_EXTRA_ALBUMS} additional albums reached.`);
+      return;
+    }
+    if (settings.googlePhotosAlbumUrls.some((a) => a.url === url)) {
+      setExtraAlbumNotice('That album link is already added.');
+      return;
+    }
+    const next = {
+      ...settings,
+      wallpaperId: 'google-album' as WallpaperId,
+      googlePhotosAlbumUrls: [
+        ...settings.googlePhotosAlbumUrls,
+        {
+          id: `album-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          url,
+          ...(label ? { label } : {}),
+        },
+      ],
+    };
+    onChangeSettings(next);
+    setExtraAlbumUrlDraft('');
+    setExtraAlbumLabelDraft('');
+    setExtraAlbumNotice('Album added. Syncing photos…');
+  };
+
+  const handleRemoveExtraAlbum = (id: string) => {
+    onChangeSettings({
+      ...settings,
+      googlePhotosAlbumUrls: settings.googlePhotosAlbumUrls.filter((a) => a.id !== id),
+    });
+    setExtraAlbumNotice('Album removed.');
+  };
+
+  const handleAddExtraCalendar = () => {
+    const url = extraCalUrlDraft.trim();
+    const label = extraCalLabelDraft.trim().slice(0, 40);
+    if (!url) {
+      setExtraCalNotice('Enter a Google Calendar iCal (.ics) address.');
+      return;
+    }
+    if (!isValidGoogleCalendarIcalUrl(url)) {
+      setExtraCalNotice('Enter a valid https://calendar.google.com/calendar/ical/…/.ics link.');
+      return;
+    }
+    if (settings.extraCalendars.length >= MAX_EXTRA_CALENDARS) {
+      setExtraCalNotice(`Maximum of ${MAX_EXTRA_CALENDARS} additional calendars reached.`);
+      return;
+    }
+    if (settings.extraCalendars.some((c) => c.url === url)) {
+      setExtraCalNotice('That calendar link is already added.');
+      return;
+    }
+    const next = {
+      ...settings,
+      extraCalendars: [
+        ...settings.extraCalendars,
+        {
+          id: `cal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label,
+          url,
+        },
+      ],
+    };
+    onChangeSettings(next);
+    setExtraCalLabelDraft('');
+    setExtraCalUrlDraft('');
+    setExtraCalNotice('Calendar added. Syncing events…');
+  };
+
+  const handleRemoveExtraCalendar = (id: string) => {
+    onChangeSettings({
+      ...settings,
+      extraCalendars: settings.extraCalendars.filter((c) => c.id !== id),
+    });
+    setExtraCalNotice('Calendar removed.');
   };
 
   const handleSaveSpotifyEmbed = () => {
@@ -1107,10 +1226,14 @@ export function SettingsDrawer({
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-medium text-white/90">
                     {personalStatus?.photosSource === 'google-photos' && personalStatus.authorized
-                      ? 'Shared Photo Album'
-                      : 'Google Drive Albums'}
+                      ? 'Shared Photo Albums'
+                      : settings.googlePhotosAlbumUrls.length > 0
+                        ? 'Shared Photo Albums'
+                        : 'Google Drive Albums'}
                   </h3>
-                  {(googleUserLabel || (personalStatus?.drive && personalStatus.authorized)) && (
+                  {(googleUserLabel ||
+                    (personalStatus?.drive && personalStatus.authorized) ||
+                    settings.googlePhotosAlbumUrls.length > 0) && (
                     <span className="text-xs text-white/50 tabular-nums">
                       {driveLoading ? 'Loading…' : `${drivePhotoCount} photos`}
                     </span>
@@ -1120,8 +1243,8 @@ export function SettingsDrawer({
                   <div className="space-y-2.5">
                     <p className="text-xs text-white/55 leading-relaxed">
                       {personalStatus.photosSource === 'google-photos'
-                        ? 'Synced directly from your configured Google Photos shared album link—no sign-in needed on this device.'
-                        : 'Synced directly from your configured Google Drive folder—no sign-in needed on this device.'}
+                        ? 'All photos from your configured album and any additional links below are mixed into one rotating slideshow.'
+                        : 'All photos from your configured Google Drive folder and any additional album links below are mixed into one rotating slideshow.'}
                     </p>
                     <div className="flex items-center gap-2">
                       {settings.wallpaperId !== 'google-album' && (
@@ -1131,7 +1254,7 @@ export function SettingsDrawer({
                           className="px-3 py-1.5 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium cursor-pointer"
                         >
                           {personalStatus.photosSource === 'google-photos'
-                            ? 'Use Shared Album'
+                            ? 'Use Shared Albums'
                             : 'Use Drive Folder'}
                         </button>
                       )}
@@ -1149,7 +1272,7 @@ export function SettingsDrawer({
                 ) : !googleUserLabel ? (
                   <div className="space-y-2.5">
                     <p className="text-xs text-white/55">
-                      Sign in with Google to rotate photos from your Google Drive albums as your wallpaper.
+                      Add Google Photos shared album links below or sign in with Google to rotate photos as your wallpaper.
                     </p>
                     <GoogleSignInButton
                       onClick={onGoogleSignIn}
@@ -1172,7 +1295,7 @@ export function SettingsDrawer({
                             googleDriveAlbumId: e.target.value,
                           })
                         }
-                        className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-400"
+                        className="flex-1 bg-white/8 border border-white/12 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-white/40"
                       >
                         {driveAlbums.length === 0 ? (
                           <option value="all" className="bg-[#0c1018]">
@@ -1214,6 +1337,144 @@ export function SettingsDrawer({
                     )}
                   </div>
                 )}
+
+                {/* Additional Shared Google Photos Album Links */}
+                <div className="pt-3 border-t border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-white/85">Additional Shared Albums</span>
+                    <span className="text-[11px] text-white/45 tabular-nums">
+                      {settings.googlePhotosAlbumUrls.length} / {MAX_EXTRA_ALBUMS}
+                    </span>
+                  </div>
+
+                  {personalStatus?.drive && personalStatus.authorized && (() => {
+                    const primaryStatus = albumFetchStatuses.find(
+                      (s) => s.url === 'server-album' || s.url === 'drive-folder',
+                    );
+                    if (!primaryStatus) return null;
+                    return (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-white/10 bg-white/4 text-xs">
+                        <div className="min-w-0">
+                          <div className="text-white/90 font-medium">
+                            {primaryStatus.label || 'Primary Album'}
+                          </div>
+                          <div className="text-[11px] text-white/45 truncate">
+                            {primaryStatus.error ? primaryStatus.error : 'Server album'}
+                          </div>
+                        </div>
+                        <span className="text-[11px] text-white/60 tabular-nums shrink-0">
+                          {primaryStatus.count} photos
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  {settings.googlePhotosAlbumUrls.length > 0 && (
+                    <div className="space-y-1.5">
+                      {settings.googlePhotosAlbumUrls.map((album) => {
+                        const status = albumFetchStatuses.find((s) => s.url === album.url);
+                        return (
+                          <div
+                            key={album.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-white/10 bg-white/4 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-white/90 font-medium truncate">
+                                {album.label || shortenLink(album.url)}
+                              </div>
+                              <div className="text-[11px] text-white/45 truncate">
+                                {status?.error
+                                  ? status.error
+                                  : album.label
+                                    ? shortenLink(album.url)
+                                    : 'Shared album link'}
+                              </div>
+                            </div>
+                            <span className="text-[11px] text-white/60 tabular-nums shrink-0">
+                              {status ? `${status.count}` : '—'}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Remove album"
+                              onClick={() => handleRemoveExtraAlbum(album.id)}
+                              className="p-1.5 rounded bg-white/8 hover:bg-white/16 text-white/75 hover:text-white cursor-pointer shrink-0"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 pt-1">
+                    <div>
+                      <label htmlFor="extra-album-label" className="block text-[11px] text-white/60 mb-1">
+                        Album Name (optional)
+                      </label>
+                      <input
+                        id="extra-album-label"
+                        type="text"
+                        maxLength={40}
+                        value={extraAlbumLabelDraft}
+                        onChange={(e) => setExtraAlbumLabelDraft(e.target.value)}
+                        className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-1.5 text-xs text-white focus:outline-none focus:border-white/40"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="extra-album-url" className="block text-[11px] text-white/60 mb-1">
+                        Google Photos Shared Album Link
+                      </label>
+                      <input
+                        id="extra-album-url"
+                        type="url"
+                        value={extraAlbumUrlDraft}
+                        onChange={(e) => setExtraAlbumUrlDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleAddExtraAlbum();
+                        }}
+                        className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-1.5 text-xs text-white focus:outline-none focus:border-white/40"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleAddExtraAlbum}
+                        className="px-3 py-1.5 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium cursor-pointer"
+                      >
+                        Add Album
+                      </button>
+                      {settings.googlePhotosAlbumUrls.length > 0 && !(personalStatus?.drive && personalStatus.authorized) && (
+                        <>
+                          {settings.wallpaperId !== 'google-album' && (
+                            <button
+                              type="button"
+                              onClick={() => onChangeSettings({ ...settings, wallpaperId: 'google-album' })}
+                              className="px-3 py-1.5 rounded-md bg-white/12 hover:bg-white/20 text-xs text-white cursor-pointer"
+                            >
+                              Use Shared Albums
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={onRefreshPersonalDrive}
+                            disabled={driveLoading}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/18 text-xs text-white cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw size={12} />
+                            Refresh
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {extraAlbumNotice && (
+                      <p className="text-[11px] text-white/65 leading-relaxed">{extraAlbumNotice}</p>
+                    )}
+                    <p className="text-[11px] text-white/45 leading-relaxed">
+                      Saved on this device only.
+                    </p>
+                  </div>
+                </div>
               </section>
 
               {/* Album Photo Frame Display Settings */}
@@ -1588,6 +1849,128 @@ export function SettingsDrawer({
                   )}
                 </section>
               )}
+
+              {/* Additional Google Calendars (.ics links) */}
+              <section className="space-y-3 pb-5 border-b border-white/10">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium text-white/95">Calendars</h3>
+                  <span className="text-[11px] text-white/45 tabular-nums">
+                    {settings.extraCalendars.length} / {MAX_EXTRA_CALENDARS}
+                  </span>
+                </div>
+                <p className="text-xs text-white/55 leading-relaxed">
+                  Add secret iCal (.ics) addresses from additional calendars in your Google account to merge all events into one list.
+                </p>
+
+                {personalStatus?.calendar && personalStatus.authorized && (() => {
+                  const primaryFeed = calendarFeedStatuses.find((f) => f.label === 'Primary');
+                  return (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-white/10 bg-white/4 text-xs">
+                      <div className="min-w-0">
+                        <div className="text-white/90 font-medium">Primary</div>
+                        <div className="text-[11px] text-white/45 truncate">
+                          {primaryFeed?.error ? primaryFeed.error : 'Server calendar'}
+                        </div>
+                      </div>
+                      <span className="text-[11px] text-white/60 tabular-nums shrink-0">
+                        {primaryFeed ? `${primaryFeed.count} events` : 'Connected'}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {settings.extraCalendars.length > 0 && (
+                  <div className="space-y-1.5">
+                    {settings.extraCalendars.map((cal) => {
+                      const status = calendarFeedStatuses.find((f) => f.url === cal.url);
+                      return (
+                        <div
+                          key={cal.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-white/10 bg-white/4 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-white/90 font-medium truncate">
+                              {cal.label || shortenLink(cal.url)}
+                            </div>
+                            <div className="text-[11px] text-white/45 truncate">
+                              {status?.error
+                                ? status.error
+                                : cal.label
+                                  ? shortenLink(cal.url)
+                                  : 'iCal feed'}
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-white/60 tabular-nums shrink-0">
+                            {status ? `${status.count}` : '—'}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Remove calendar"
+                            onClick={() => handleRemoveExtraCalendar(cal.id)}
+                            className="p-1.5 rounded bg-white/8 hover:bg-white/16 text-white/75 hover:text-white cursor-pointer shrink-0"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="space-y-2 pt-1">
+                  <div>
+                    <label htmlFor="extra-cal-label" className="block text-[11px] text-white/60 mb-1">
+                      Calendar Name
+                    </label>
+                    <input
+                      id="extra-cal-label"
+                      type="text"
+                      maxLength={40}
+                      value={extraCalLabelDraft}
+                      onChange={(e) => setExtraCalLabelDraft(e.target.value)}
+                      className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-1.5 text-xs text-white focus:outline-none focus:border-white/40"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="extra-cal-url" className="block text-[11px] text-white/60 mb-1">
+                      Google Calendar iCal (.ics) Address
+                    </label>
+                    <input
+                      id="extra-cal-url"
+                      type="url"
+                      value={extraCalUrlDraft}
+                      onChange={(e) => setExtraCalUrlDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleAddExtraCalendar();
+                      }}
+                      className="w-full bg-white/8 border border-white/12 rounded-md px-3 py-1.5 text-xs text-white focus:outline-none focus:border-white/40"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAddExtraCalendar}
+                      className="px-3 py-1.5 rounded-md bg-white text-slate-950 hover:bg-white/90 text-xs font-medium cursor-pointer"
+                    >
+                      Add Calendar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onRefreshCalendar}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/18 text-xs text-white cursor-pointer"
+                    >
+                      <RefreshCw size={12} />
+                      Refresh
+                    </button>
+                  </div>
+                  {extraCalNotice && (
+                    <p className="text-[11px] text-white/65 leading-relaxed">{extraCalNotice}</p>
+                  )}
+                  <p className="text-[11px] text-white/45 leading-relaxed">
+                    Saved on this device only.
+                  </p>
+                </div>
+              </section>
 
               {/* Google Account (hidden when Personal Auto-Sync is active) */}
               {!(personalStatus?.personalMode && personalStatus.authorized) && (

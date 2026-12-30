@@ -1,7 +1,7 @@
 import {
-  getPersonalCalendarEvents,
+  getPersonalCalendarEventsMerged,
   getPersonalDriveImage,
-  getPersonalDrivePhotos,
+  getPersonalPhotosMerged,
   getPersonalSpotifyNowPlaying,
   getPersonalStatus,
   isPersonalAuthorized,
@@ -50,6 +50,19 @@ function getSubPath(rawPath: string): string {
     .replace(/^\/api\/personal/, '') || '/';
 }
 
+function parseJsonBody(event: NetlifyEvent): Record<string, unknown> | null {
+  try {
+    const rawBody = event.isBase64Encoded && event.body
+      ? Buffer.from(event.body, 'base64').toString('utf8')
+      : event.body || '{}';
+    if (rawBody.length > 64_000) return null;
+    const parsed = JSON.parse(rawBody);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   const method = (event.httpMethod || 'GET').toUpperCase();
   const subPath = getSubPath(event.path || '');
@@ -63,16 +76,32 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
     return json(401, { error: 'Invalid or missing access key.' });
   }
 
-  if (subPath === '/calendar' && method === 'GET') {
-    const days = Number(event.queryStringParameters?.['days'] || 1);
-    const rawTz = event.queryStringParameters?.['tzOffset'];
+  if (subPath === '/calendar' && (method === 'GET' || method === 'POST')) {
+    const body = method === 'POST' ? parseJsonBody(event) : null;
+    if (method === 'POST' && !body) {
+      return json(400, { error: 'Invalid request body.' });
+    }
+    const rawDays = method === 'POST' ? body?.['days'] : event.queryStringParameters?.['days'];
+    const rawTz = method === 'POST' ? body?.['tzOffset'] : event.queryStringParameters?.['tzOffset'];
+    const rawLookahead = method === 'POST' ? body?.['lookahead'] : event.queryStringParameters?.['lookahead'];
+    const rawExtra = method === 'POST' && Array.isArray(body?.['extraCalendars'])
+      ? (body['extraCalendars'] as Array<{ url: string; label?: string }>)
+      : [];
+
+    const days = Number(rawDays ?? 3);
     const tzOffset = rawTz !== undefined ? Number(rawTz) : undefined;
-    const result = await getPersonalCalendarEvents(
-      Number.isFinite(days) ? days : 1,
-      typeof tzOffset === 'number' && Number.isFinite(tzOffset) ? tzOffset : undefined,
-    );
+    const lookahead = rawLookahead !== undefined ? Number(rawLookahead) : 30;
+    const result = await getPersonalCalendarEventsMerged({
+      days: Number.isFinite(days) ? days : 3,
+      tzOffsetMinutes: typeof tzOffset === 'number' && Number.isFinite(tzOffset) ? tzOffset : undefined,
+      lookaheadDays: Number.isFinite(lookahead) ? lookahead : 30,
+      extraCalendars: rawExtra,
+    });
     return json(result.ok ? 200 : 502, {
       events: result.events,
+      fallbackDate: result.fallbackDate,
+      feeds: result.feeds,
+      multipleSources: result.multipleSources,
       error: result.error,
       updatedAt: new Date().toISOString(),
     });
@@ -84,24 +113,30 @@ export async function handler(event: NetlifyEvent): Promise<NetlifyResponse> {
   }
 
   if (subPath === '/spotify/control' && method === 'POST') {
-    let action = '';
-    try {
-      const rawBody = event.isBase64Encoded && event.body
-        ? Buffer.from(event.body, 'base64').toString('utf8')
-        : event.body || '{}';
-      const parsed = JSON.parse(rawBody) as { action?: unknown };
-      if (typeof parsed.action === 'string') action = parsed.action;
-    } catch {
+    const parsed = parseJsonBody(event);
+    if (!parsed) {
       return json(400, { error: 'Invalid request body.' });
     }
+    const action = typeof parsed['action'] === 'string' ? parsed['action'] : '';
     const result = await sendPersonalSpotifyControl(action);
     return json(result.status === 400 ? 400 : 200, result);
   }
 
-  if (subPath === '/drive/photos' && method === 'GET') {
-    const result = await getPersonalDrivePhotos(key || undefined);
+  if (subPath === '/drive/photos' && (method === 'GET' || method === 'POST')) {
+    const body = method === 'POST' ? parseJsonBody(event) : null;
+    if (method === 'POST' && !body) {
+      return json(400, { error: 'Invalid request body.' });
+    }
+    const extraAlbumUrls = method === 'POST' && Array.isArray(body?.['albumUrls'])
+      ? (body['albumUrls'] as Array<{ url: string; label?: string }>)
+      : [];
+    const result = await getPersonalPhotosMerged({
+      accessKeyParam: key || undefined,
+      extraAlbumUrls,
+    });
     return json(result.ok ? 200 : 502, {
       photos: result.photos,
+      albums: result.albums,
       error: result.error,
     });
   }

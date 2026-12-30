@@ -3,9 +3,85 @@ import {
   DEFAULT_PORTRAIT_LAYOUT,
   DEFAULT_SETTINGS,
   type DashboardSettings,
+  type ExtraCalendarConfig,
+  type SharedAlbumConfig,
   type WidgetConfig,
   type WidgetId,
 } from '../types/dashboard';
+
+export const MAX_EXTRA_CALENDARS = 8;
+export const MAX_EXTRA_ALBUMS = 10;
+
+export function isValidGoogleCalendarIcalUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || parsed.port) return false;
+    if (parsed.hostname !== 'calendar.google.com') return false;
+    if (!parsed.pathname.startsWith('/calendar/ical/')) return false;
+    if (!parsed.pathname.endsWith('.ics')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isValidGooglePhotosSharedAlbumUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || parsed.port) return false;
+    if (parsed.hostname === 'photos.app.goo.gl') {
+      return /^\/[A-Za-z0-9_-]{6,}$/.test(parsed.pathname);
+    }
+    if (parsed.hostname === 'photos.google.com') {
+      return parsed.pathname.startsWith('/share/') && parsed.pathname.length > 12;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeExtraCalendars(raw: unknown): ExtraCalendarConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ExtraCalendarConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<ExtraCalendarConfig>;
+    const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+    if (!isValidGoogleCalendarIcalUrl(url) || seen.has(url)) continue;
+    seen.add(url);
+    const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 40) : '';
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `cal-${out.length + 1}`;
+    out.push({ id, label, url });
+    if (out.length >= MAX_EXTRA_CALENDARS) break;
+  }
+  return out;
+}
+
+function sanitizeSharedAlbums(raw: unknown): SharedAlbumConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SharedAlbumConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<SharedAlbumConfig>;
+    const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+    if (!isValidGooglePhotosSharedAlbumUrl(url) || seen.has(url)) continue;
+    seen.add(url);
+    const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 40) : undefined;
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `album-${out.length + 1}`;
+    out.push({ id, url, ...(label ? { label } : {}) });
+    if (out.length >= MAX_EXTRA_ALBUMS) break;
+  }
+  return out;
+}
 
 const STORAGE_KEY = 'dayboard_settings_v1';
 const ACCESS_KEY_STORAGE_KEY = 'dayboard_access_key_v1';
@@ -117,6 +193,8 @@ export function loadSettings(): DashboardSettings {
       location,
       spotifyClientId: typeof parsed.spotifyClientId === 'string' ? parsed.spotifyClientId : '',
       customPhotos: Array.isArray(parsed.customPhotos) ? parsed.customPhotos : [],
+      extraCalendars: sanitizeExtraCalendars(parsed.extraCalendars),
+      googlePhotosAlbumUrls: sanitizeSharedAlbums(parsed.googlePhotosAlbumUrls),
       layouts: {
         landscape: mergeLayout(parsed.layouts?.landscape, DEFAULT_LANDSCAPE_LAYOUT),
         portrait: mergeLayout(parsed.layouts?.portrait, DEFAULT_PORTRAIT_LAYOUT),

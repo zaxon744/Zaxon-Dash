@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import {
+  getClientDayBoundsUtcMs,
   isValidGoogleCalendarIcalUrl,
   parseTodaysEventsFromIcs,
+  selectCalendarWindowWithFallback,
   type CalendarEventItem,
 } from './icalParser.ts';
 
@@ -42,18 +44,50 @@ interface TokenCacheEntry {
 let googleTokenCache: TokenCacheEntry | null = null;
 let spotifyTokenCache: TokenCacheEntry | null = null;
 
-interface SharedAlbumCacheEntry {
+export interface CalendarFeedStatus {
   url: string;
+  label?: string;
+  count: number;
+  error?: string;
+}
+
+export interface AlbumFetchStatus {
+  url: string;
+  label?: string;
+  count: number;
+  error?: string;
+}
+
+interface IcsCacheEntry {
+  rawIcs: string;
+  expiresAt: number;
+}
+
+const icsFeedCache = new Map<string, IcsCacheEntry>();
+const ICS_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 20;
+const MAX_EXTRA_CALENDARS = 8;
+const MAX_EXTRA_ALBUMS = 10;
+
+interface SharedAlbumCacheEntry {
   photos: PersonalDrivePhoto[];
   expiresAt: number;
 }
 
-let sharedAlbumCache: SharedAlbumCacheEntry | null = null;
+const sharedAlbumCache = new Map<string, SharedAlbumCacheEntry>();
 const SHARED_ALBUM_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_SHARED_ALBUM_PHOTOS = 150;
 const MAX_SHARED_ALBUM_HTML_BYTES = 4_000_000;
 const MAX_SHARED_ALBUM_REDIRECTS = 5;
 const SHARED_ALBUM_PHOTO_RE = /https:\/\/lh3\.googleusercontent\.com\/pw\/[A-Za-z0-9_-]{25,}/g;
+
+function setBoundedCache<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 function env(name: string): string {
   return (process.env[name] || '').trim();
@@ -209,105 +243,238 @@ interface GoogleCalendarApiEvent {
   end?: { date?: string; dateTime?: string };
 }
 
-export async function getPersonalCalendarEvents(
-  days = 1,
-  tzOffsetMinutes?: number,
-): Promise<{ ok: boolean; events: CalendarEventItem[]; error?: string }> {
+async function fetchGoogleIcsText(
+  icalUrl: string,
+): Promise<{ ok: boolean; rawIcs: string; error?: string }> {
+  if (!isValidGoogleCalendarIcalUrl(icalUrl)) {
+    return { ok: false, rawIcs: '', error: 'Invalid Google Calendar iCal URL.' };
+  }
+  const hit = icsFeedCache.get(icalUrl);
+  if (hit && Date.now() < hit.expiresAt) {
+    return { ok: true, rawIcs: hit.rawIcs };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const r = await fetch(icalUrl, {
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: { Accept: 'text/calendar' },
+    });
+    if (!r.ok) {
+      return { ok: false, rawIcs: '', error: 'Could not read calendar feed.' };
+    }
+    const text = await r.text();
+    if (text.length > 2_000_000) {
+      return { ok: false, rawIcs: '', error: 'Calendar feed is too large.' };
+    }
+    setBoundedCache(icsFeedCache, icalUrl, {
+      rawIcs: text,
+      expiresAt: Date.now() + ICS_CACHE_TTL_MS,
+    });
+    return { ok: true, rawIcs: text };
+  } catch {
+    return { ok: false, rawIcs: '', error: 'Unable to fetch calendar feed.' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function getPersonalCalendarEventsMerged(options: {
+  days?: number;
+  tzOffsetMinutes?: number;
+  lookaheadDays?: number;
+  extraCalendars?: Array<{ url: string; label?: string }>;
+}): Promise<{
+  ok: boolean;
+  events: CalendarEventItem[];
+  fallbackDate?: string;
+  feeds: CalendarFeedStatus[];
+  multipleSources: boolean;
+  error?: string;
+}> {
   const cfg = getPersonalConfig();
-  const safeDays = Math.max(1, Math.min(14, Math.round(Number(days) || 1)));
+  const safeDays = Math.max(1, Math.min(14, Math.round(Number(options.days) || 3)));
+  const safeLookahead = Math.max(0, Math.min(30, Math.round(options.lookaheadDays ?? 30)));
+  const totalFetchDays = safeDays + safeLookahead;
 
-  // Priority 1: Secret Google Calendar iCal feed (no OAuth token needed)
+  const extraInputs = Array.isArray(options.extraCalendars) ? options.extraCalendars : [];
+  const seenUrls = new Set<string>();
+  const extraFeeds: Array<{ url: string; label?: string }> = [];
   if (cfg.calendarIcalUrl) {
-    if (!isValidGoogleCalendarIcalUrl(cfg.calendarIcalUrl)) {
-      return {
-        ok: false,
-        events: [],
-        error: 'Configured GOOGLE_CALENDAR_ICAL_URL is invalid.',
-      };
-    }
-    try {
-      const r = await fetch(cfg.calendarIcalUrl, {
-        redirect: 'manual',
-        headers: { Accept: 'text/calendar' },
-      });
-      if (!r.ok) {
-        return { ok: false, events: [], error: 'Could not read calendar feed.' };
-      }
-      const text = await r.text();
-      if (text.length > 2_000_000) {
-        return { ok: false, events: [], error: 'Calendar feed is too large.' };
-      }
-      return {
-        ok: true,
-        events: parseTodaysEventsFromIcs(text, tzOffsetMinutes, safeDays),
-      };
-    } catch {
-      return { ok: false, events: [], error: 'Unable to fetch calendar feed.' };
-    }
+    seenUrls.add(cfg.calendarIcalUrl);
+  }
+  for (const item of extraInputs) {
+    const cleanUrl = typeof item?.url === 'string' ? item.url.trim() : '';
+    if (!cleanUrl || seenUrls.has(cleanUrl)) continue;
+    seenUrls.add(cleanUrl);
+    const cleanLabel = typeof item?.label === 'string' ? item.label.trim().slice(0, 40) : '';
+    extraFeeds.push({ url: cleanUrl, ...(cleanLabel ? { label: cleanLabel } : {}) });
+    if (extraFeeds.length >= MAX_EXTRA_CALENDARS) break;
   }
 
-  // Priority 2: Google Calendar API using server-side refresh token
-  if (cfg.hasGoogleOAuth) {
-    try {
-      const token = await getGoogleAccessToken();
-      if (!token) {
-        return { ok: false, events: [], error: 'Google refresh token could not be refreshed.' };
-      }
-
-      const now = new Date();
-      const tzOffset =
-        typeof tzOffsetMinutes === 'number' && Number.isFinite(tzOffsetMinutes)
-          ? tzOffsetMinutes
-          : now.getTimezoneOffset();
-      const localNowMs = now.getTime() - tzOffset * 60_000;
-      const localDate = new Date(localNowMs);
-      const startOfDayUtcMs =
-        Date.UTC(localDate.getUTCFullYear(), localDate.getUTCMonth(), localDate.getUTCDate(), 0, 0, 0) +
-        tzOffset * 60_000;
-      const endOfWindowUtcMs = startOfDayUtcMs + safeDays * 24 * 60 * 60_000 - 1;
-
-      const timeMin = encodeURIComponent(new Date(startOfDayUtcMs).toISOString());
-      const timeMax = encodeURIComponent(new Date(endOfWindowUtcMs).toISOString());
-      const maxResults = Math.min(50, safeDays * 15);
-      const calId = encodeURIComponent(cfg.calendarId);
-
-      const res = await fetch(
-        `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?singleEvents=true&orderBy=startTime&maxResults=${maxResults}&timeMin=${timeMin}&timeMax=${timeMax}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-
-      if (!res.ok) {
-        return { ok: false, events: [], error: 'Could not load Google Calendar events.' };
-      }
-
-      const data = (await res.json()) as { items?: GoogleCalendarApiEvent[] };
-      const events: CalendarEventItem[] = [];
-      for (const item of data.items || []) {
-        if (item.status === 'cancelled') continue;
-        const startIso = item.start?.dateTime || item.start?.date;
-        if (!startIso) continue;
-        events.push({
-          id: item.id || `${item.summary || 'event'}-${startIso}`,
-          title: item.summary || 'Untitled event',
-          start: item.start?.dateTime
-            ? item.start.dateTime
-            : new Date(`${item.start?.date}T00:00:00`).toISOString(),
-          end: item.end?.dateTime
-            ? item.end.dateTime
-            : item.end?.date
-              ? new Date(`${item.end.date}T00:00:00`).toISOString()
-              : undefined,
-          location: item.location,
-          allDay: Boolean(item.start?.date && !item.start?.dateTime),
-        });
-      }
-      return { ok: true, events };
-    } catch {
-      return { ok: false, events: [], error: 'Unable to reach Google Calendar.' };
-    }
+  const hasServerSource = Boolean(cfg.calendarIcalUrl || cfg.hasGoogleOAuth);
+  if (!hasServerSource && extraFeeds.length === 0) {
+    return {
+      ok: false,
+      events: [],
+      feeds: [],
+      multipleSources: false,
+      error: 'Personal calendar is not configured.',
+    };
   }
 
-  return { ok: false, events: [], error: 'Personal calendar is not configured.' };
+  const totalSources = (hasServerSource ? 1 : 0) + extraFeeds.length;
+  const multipleSources = totalSources > 1;
+  const feedStatuses: CalendarFeedStatus[] = [];
+  const collected: CalendarEventItem[] = [];
+  let anyOk = false;
+  let primaryError: string | undefined;
+
+  const tasks: Array<Promise<void>> = [];
+
+  if (cfg.calendarIcalUrl) {
+    tasks.push(
+      (async () => {
+        const res = await fetchGoogleIcsText(cfg.calendarIcalUrl);
+        if (!res.ok) {
+          primaryError = res.error;
+          feedStatuses.push({ url: cfg.calendarIcalUrl, label: 'Primary', count: 0, error: res.error });
+          return;
+        }
+        anyOk = true;
+        const parsed = parseTodaysEventsFromIcs(
+          res.rawIcs,
+          options.tzOffsetMinutes,
+          totalFetchDays,
+          multipleSources ? 'Primary' : undefined,
+        );
+        collected.push(...parsed);
+        feedStatuses.push({ url: cfg.calendarIcalUrl, label: 'Primary', count: parsed.length });
+      })(),
+    );
+  } else if (cfg.hasGoogleOAuth) {
+    tasks.push(
+      (async () => {
+        try {
+          const token = await getGoogleAccessToken();
+          if (!token) {
+            primaryError = 'Google refresh token could not be refreshed.';
+            feedStatuses.push({ url: 'google-oauth', label: 'Primary', count: 0, error: primaryError });
+            return;
+          }
+          const { startOfTodayUtcMs } = getClientDayBoundsUtcMs(options.tzOffsetMinutes);
+          const endOfWindowUtcMs = startOfTodayUtcMs + totalFetchDays * 24 * 60 * 60_000 - 1;
+          const timeMin = encodeURIComponent(new Date(startOfTodayUtcMs).toISOString());
+          const timeMax = encodeURIComponent(new Date(endOfWindowUtcMs).toISOString());
+          const maxResults = Math.min(200, Math.max(50, totalFetchDays * 10));
+          const calId = encodeURIComponent(cfg.calendarId);
+          const res = await fetch(
+            `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?singleEvents=true&orderBy=startTime&maxResults=${maxResults}&timeMin=${timeMin}&timeMax=${timeMax}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          if (!res.ok) {
+            primaryError = 'Could not load Google Calendar events.';
+            feedStatuses.push({ url: 'google-oauth', label: 'Primary', count: 0, error: primaryError });
+            return;
+          }
+          const data = (await res.json()) as { items?: GoogleCalendarApiEvent[] };
+          const items: CalendarEventItem[] = [];
+          for (const item of data.items || []) {
+            if (item.status === 'cancelled') continue;
+            const startIso = item.start?.dateTime || item.start?.date;
+            if (!startIso) continue;
+            items.push({
+              id: item.id || `${item.summary || 'event'}-${startIso}`,
+              title: item.summary || 'Untitled event',
+              start: item.start?.dateTime
+                ? item.start.dateTime
+                : new Date(`${item.start?.date}T00:00:00`).toISOString(),
+              end: item.end?.dateTime
+                ? item.end.dateTime
+                : item.end?.date
+                  ? new Date(`${item.end?.date}T00:00:00`).toISOString()
+                  : undefined,
+              location: item.location,
+              allDay: Boolean(item.start?.date && !item.start?.dateTime),
+              ...(multipleSources ? { calendarLabel: 'Primary' } : {}),
+            });
+          }
+          anyOk = true;
+          collected.push(...items);
+          feedStatuses.push({ url: 'google-oauth', label: 'Primary', count: items.length });
+        } catch {
+          primaryError = 'Unable to reach Google Calendar.';
+          feedStatuses.push({ url: 'google-oauth', label: 'Primary', count: 0, error: primaryError });
+        }
+      })(),
+    );
+  }
+
+  for (const extra of extraFeeds) {
+    tasks.push(
+      (async () => {
+        const res = await fetchGoogleIcsText(extra.url);
+        if (!res.ok) {
+          feedStatuses.push({ url: extra.url, label: extra.label, count: 0, error: res.error });
+          return;
+        }
+        anyOk = true;
+        const parsed = parseTodaysEventsFromIcs(
+          res.rawIcs,
+          options.tzOffsetMinutes,
+          totalFetchDays,
+          multipleSources && extra.label ? extra.label : undefined,
+        );
+        collected.push(...parsed);
+        feedStatuses.push({ url: extra.url, label: extra.label, count: parsed.length });
+      })(),
+    );
+  }
+
+  await Promise.all(tasks);
+
+  if (!anyOk) {
+    return {
+      ok: false,
+      events: [],
+      feeds: feedStatuses,
+      multipleSources,
+      error: primaryError || feedStatuses[0]?.error || 'Unable to load calendars.',
+    };
+  }
+
+  const selected = selectCalendarWindowWithFallback(
+    collected,
+    safeDays,
+    options.tzOffsetMinutes,
+    safeLookahead,
+  );
+  return {
+    ok: true,
+    events: selected.events,
+    fallbackDate: selected.fallbackDate,
+    feeds: feedStatuses,
+    multipleSources,
+  };
+}
+
+export async function getPersonalCalendarEvents(
+  days = 3,
+  tzOffsetMinutes?: number,
+): Promise<{ ok: boolean; events: CalendarEventItem[]; fallbackDate?: string; error?: string }> {
+  const res = await getPersonalCalendarEventsMerged({
+    days,
+    tzOffsetMinutes,
+    lookaheadDays: 30,
+  });
+  return {
+    ok: res.ok,
+    events: res.events,
+    fallbackDate: res.fallbackDate,
+    error: res.error,
+  };
 }
 
 export async function getPersonalSpotifyNowPlaying(): Promise<PersonalSpotifyNowPlaying> {
@@ -444,12 +611,13 @@ async function getPersonalSharedAlbumPhotos(
     return {
       ok: false,
       photos: [],
-      error: 'GOOGLE_PHOTOS_ALBUM_URL must be a https://photos.app.goo.gl/... or https://photos.google.com/share/... link.',
+      error: 'Must be a https://photos.app.goo.gl/... or https://photos.google.com/share/... link.',
     };
   }
 
-  if (sharedAlbumCache && sharedAlbumCache.url === albumUrl && Date.now() < sharedAlbumCache.expiresAt) {
-    return { ok: true, photos: sharedAlbumCache.photos };
+  const hit = sharedAlbumCache.get(albumUrl);
+  if (hit && Date.now() < hit.expiresAt) {
+    return { ok: true, photos: hit.photos };
   }
 
   const controller = new AbortController();
@@ -502,11 +670,10 @@ async function getPersonalSharedAlbumPhotos(
       };
     }
 
-    sharedAlbumCache = {
-      url: albumUrl,
+    setBoundedCache(sharedAlbumCache, albumUrl, {
       photos,
       expiresAt: Date.now() + SHARED_ALBUM_CACHE_TTL_MS,
-    };
+    });
     return { ok: true, photos };
   } catch {
     return { ok: false, photos: [], error: 'Unable to reach Google Photos shared album.' };
@@ -515,13 +682,132 @@ async function getPersonalSharedAlbumPhotos(
   }
 }
 
+export async function getPersonalPhotosMerged(options: {
+  accessKeyParam?: string;
+  extraAlbumUrls?: Array<{ url: string; label?: string }>;
+}): Promise<{
+  ok: boolean;
+  photos: PersonalDrivePhoto[];
+  albums: AlbumFetchStatus[];
+  error?: string;
+}> {
+  const cfg = getPersonalConfig();
+  const extraInputs = Array.isArray(options.extraAlbumUrls) ? options.extraAlbumUrls : [];
+  const seenUrls = new Set<string>();
+  const extraAlbums: Array<{ url: string; label?: string }> = [];
+  if (cfg.hasSharedPhotosAlbum) {
+    seenUrls.add(cfg.googlePhotosAlbumUrl);
+  }
+  for (const item of extraInputs) {
+    const cleanUrl = typeof item?.url === 'string' ? item.url.trim() : '';
+    if (!cleanUrl || seenUrls.has(cleanUrl)) continue;
+    seenUrls.add(cleanUrl);
+    const cleanLabel = typeof item?.label === 'string' ? item.label.trim().slice(0, 40) : '';
+    extraAlbums.push({ url: cleanUrl, ...(cleanLabel ? { label: cleanLabel } : {}) });
+    if (extraAlbums.length >= MAX_EXTRA_ALBUMS) break;
+  }
+
+  const hasServerSource = cfg.hasSharedPhotosAlbum || cfg.hasDriveFolder;
+  if (!hasServerSource && extraAlbums.length === 0) {
+    return {
+      ok: false,
+      photos: [],
+      albums: [],
+      error: 'No photo albums configured.',
+    };
+  }
+
+  const albumStatuses: AlbumFetchStatus[] = [];
+  const seenPhotoIds = new Set<string>();
+  const merged: PersonalDrivePhoto[] = [];
+  let anyOk = false;
+  let firstError: string | undefined;
+
+  const appendUnique = (items: PersonalDrivePhoto[]) => {
+    for (const p of items) {
+      if (seenPhotoIds.has(p.id)) continue;
+      seenPhotoIds.add(p.id);
+      merged.push(p);
+    }
+  };
+
+  const tasks: Array<Promise<void>> = [];
+
+  if (cfg.hasSharedPhotosAlbum) {
+    tasks.push(
+      (async () => {
+        const res = await getPersonalSharedAlbumPhotos(cfg.googlePhotosAlbumUrl);
+        if (!res.ok) {
+          firstError = firstError || res.error;
+          albumStatuses.push({ url: 'server-album', label: 'Primary Album', count: 0, error: res.error });
+          return;
+        }
+        anyOk = true;
+        appendUnique(res.photos);
+        albumStatuses.push({ url: 'server-album', label: 'Primary Album', count: res.photos.length });
+      })(),
+    );
+  } else if (cfg.hasDriveFolder) {
+    tasks.push(
+      (async () => {
+        const res = await getPersonalDriveFolderPhotos(options.accessKeyParam);
+        if (!res.ok) {
+          firstError = firstError || res.error;
+          albumStatuses.push({ url: 'drive-folder', label: 'Drive Folder', count: 0, error: res.error });
+          return;
+        }
+        anyOk = true;
+        appendUnique(res.photos);
+        albumStatuses.push({ url: 'drive-folder', label: 'Drive Folder', count: res.photos.length });
+      })(),
+    );
+  }
+
+  for (const extra of extraAlbums) {
+    tasks.push(
+      (async () => {
+        const res = await getPersonalSharedAlbumPhotos(extra.url);
+        if (!res.ok) {
+          firstError = firstError || res.error;
+          albumStatuses.push({ url: extra.url, label: extra.label, count: 0, error: res.error });
+          return;
+        }
+        anyOk = true;
+        appendUnique(res.photos);
+        albumStatuses.push({ url: extra.url, label: extra.label, count: res.photos.length });
+      })(),
+    );
+  }
+
+  await Promise.all(tasks);
+
+  if (!anyOk) {
+    return {
+      ok: false,
+      photos: [],
+      albums: albumStatuses,
+      error: firstError || 'Could not load any photo albums.',
+    };
+  }
+
+  return {
+    ok: true,
+    photos: merged,
+    albums: albumStatuses,
+  };
+}
+
 export async function getPersonalDrivePhotos(
   accessKeyParam?: string,
 ): Promise<{ ok: boolean; photos: PersonalDrivePhoto[]; error?: string }> {
+  const res = await getPersonalPhotosMerged({ accessKeyParam });
+  return { ok: res.ok, photos: res.photos, error: res.error };
+}
+
+async function getPersonalDriveFolderPhotos(
+  accessKeyParam?: string,
+): Promise<{ ok: boolean; photos: PersonalDrivePhoto[]; error?: string }> {
   const cfg = getPersonalConfig();
-  if (cfg.hasSharedPhotosAlbum) {
-    return getPersonalSharedAlbumPhotos(cfg.googlePhotosAlbumUrl);
-  }
   if (!cfg.hasDriveFolder) {
     return { ok: false, photos: [], error: 'Personal photo source is not configured.' };
   }

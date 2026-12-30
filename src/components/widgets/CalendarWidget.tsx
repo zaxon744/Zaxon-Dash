@@ -7,6 +7,7 @@ interface CalendarWidgetProps {
   globalFontScale: number;
   events: CalendarEventItem[];
   days?: number;
+  fallbackDate?: string;
   connected: boolean;
   sourceLabel?: string;
   loading: boolean;
@@ -66,7 +67,8 @@ export function CalendarWidget({
   config,
   globalFontScale,
   events,
-  days = 1,
+  days = 3,
+  fallbackDate,
   connected,
   sourceLabel,
   loading,
@@ -81,10 +83,21 @@ export function CalendarWidget({
   const scale = config.fontScale * globalFontScale;
   const isHorizontal = config.orientation === 'horizontal';
   const safeDays = Math.max(1, Math.round(days));
-  const headingText = safeDays === 1 ? "Today's Calendar" : `Next ${safeDays} Days`;
+  const isFallback = Boolean(fallbackDate && events.length > 0);
+  const headingText = isFallback
+    ? 'Next Up'
+    : safeDays === 1
+      ? "Today's Calendar"
+      : `Next ${safeDays} Days`;
 
   const groupedEvents: Array<{ dayKey: string; label: string; items: CalendarEventItem[] }> = [];
-  if (safeDays > 1 && events.length > 0) {
+  if (isFallback && fallbackDate) {
+    groupedEvents.push({
+      dayKey: fallbackDate,
+      label: formatDayHeading(fallbackDate),
+      items: events,
+    });
+  } else if (safeDays > 1 && events.length > 0) {
     const byKey: Record<string, CalendarEventItem[]> = {};
     const order: string[] = [];
     for (const ev of events) {
@@ -208,17 +221,15 @@ export function CalendarWidget({
       ) : events.length === 0 ? (
         <div className="flex-1 flex items-center text-white/55">
           <span style={{ fontSize: `${Math.max(12, Math.round(14 * scale))}px` }}>
-            {safeDays === 1
-              ? 'Nothing scheduled for today.'
-              : `Nothing scheduled for the next ${safeDays} days.`}
+            Nothing scheduled in the next 30 days.
           </span>
         </div>
-      ) : safeDays > 1 ? (
+      ) : safeDays > 1 || isFallback ? (
         <div className="flex-1 overflow-y-auto settings-scroll pt-2 space-y-3">
           {groupedEvents.map((group) => (
             <div key={group.dayKey}>
               <div
-                className="text-sky-300/90 font-medium pb-1 border-b border-white/8 mb-1"
+                className="text-white/65 font-medium pb-1 border-b border-white/8 mb-1"
                 style={{ fontSize: `${Math.max(10, Math.round(11 * scale))}px` }}
               >
                 {group.label}
@@ -232,7 +243,7 @@ export function CalendarWidget({
               >
                 {group.items.map((ev) => (
                   <li
-                    key={ev.id}
+                    key={`${ev.id}-${ev.start}`}
                     className={
                       isHorizontal
                         ? 'min-w-[180px] flex-1 max-w-sm py-1'
@@ -255,12 +266,14 @@ export function CalendarWidget({
                       >
                         {ev.title}
                       </div>
-                      {ev.location && (
+                      {(ev.location || ev.calendarLabel) && (
                         <div
-                          className="text-white/50 truncate mt-0.5"
+                          className="text-white/45 truncate mt-0.5"
                           style={{ fontSize: `${Math.max(10, Math.round(11 * scale))}px` }}
                         >
-                          {ev.location}
+                          {ev.location ? ev.location : ''}
+                          {ev.location && ev.calendarLabel ? ' · ' : ''}
+                          {ev.calendarLabel ? ev.calendarLabel : ''}
                         </div>
                       )}
                     </div>
@@ -280,7 +293,7 @@ export function CalendarWidget({
         >
           {events.map((ev) => (
             <li
-              key={ev.id}
+              key={`${ev.id}-${ev.start}`}
               className={
                 isHorizontal
                   ? 'min-w-[180px] flex-1 max-w-sm py-1'
@@ -303,12 +316,14 @@ export function CalendarWidget({
                 >
                   {ev.title}
                 </div>
-                {ev.location && (
+                {(ev.location || ev.calendarLabel) && (
                   <div
-                    className="text-white/50 truncate mt-0.5"
+                    className="text-white/45 truncate mt-0.5"
                     style={{ fontSize: `${Math.max(10, Math.round(12 * scale))}px` }}
                   >
-                    {ev.location}
+                    {ev.location ? ev.location : ''}
+                    {ev.location && ev.calendarLabel ? ' · ' : ''}
+                    {ev.calendarLabel ? ev.calendarLabel : ''}
                   </div>
                 )}
               </div>

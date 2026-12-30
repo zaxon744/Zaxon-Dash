@@ -5,11 +5,15 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { createServer as createViteServer } from 'vite';
 import { getLiveIndiaOrIplMatches } from './server/cricketService.ts';
-import { isValidGoogleCalendarIcalUrl, parseTodaysEventsFromIcs } from './server/icalParser.ts';
 import {
-  getPersonalCalendarEvents,
+  isValidGoogleCalendarIcalUrl,
+  parseTodaysEventsFromIcs,
+  selectCalendarWindowWithFallback,
+} from './server/icalParser.ts';
+import {
+  getPersonalCalendarEventsMerged,
   getPersonalDriveImage,
-  getPersonalDrivePhotos,
+  getPersonalPhotosMerged,
   getPersonalSpotifyNowPlaying,
   getPersonalStatus,
   isPersonalAuthorized,
@@ -208,25 +212,42 @@ app.get('/api/personal/status', (req, res) => {
   res.json(getPersonalStatus(readPersonalAccessKey(req)));
 });
 
-app.get('/api/personal/calendar', async (req, res) => {
+const handlePersonalCalendar = async (req: express.Request, res: express.Response) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!isPersonalAuthorized(readPersonalAccessKey(req))) {
     res.status(401).json({ error: 'Invalid or missing access key.' });
     return;
   }
-  const days = Number(req.query['days'] || 1);
-  const rawTz = req.query['tzOffset'];
-  const tzOffset = typeof rawTz === 'string' ? Number(rawTz) : undefined;
-  const result = await getPersonalCalendarEvents(
-    Number.isFinite(days) ? days : 1,
-    typeof tzOffset === 'number' && Number.isFinite(tzOffset) ? tzOffset : undefined,
-  );
+  const isPost = req.method === 'POST';
+  const rawDays = isPost ? req.body?.days : req.query['days'];
+  const rawTz = isPost ? req.body?.tzOffset : req.query['tzOffset'];
+  const rawLookahead = isPost ? req.body?.lookahead : req.query['lookahead'];
+  const extraCalendars =
+    isPost && Array.isArray(req.body?.extraCalendars)
+      ? (req.body.extraCalendars as Array<{ url: string; label?: string }>)
+      : [];
+
+  const days = Number(rawDays ?? 3);
+  const tzOffset = rawTz !== undefined ? Number(rawTz) : undefined;
+  const lookahead = rawLookahead !== undefined ? Number(rawLookahead) : 30;
+  const result = await getPersonalCalendarEventsMerged({
+    days: Number.isFinite(days) ? days : 3,
+    tzOffsetMinutes: typeof tzOffset === 'number' && Number.isFinite(tzOffset) ? tzOffset : undefined,
+    lookaheadDays: Number.isFinite(lookahead) ? lookahead : 30,
+    extraCalendars,
+  });
   res.status(result.ok ? 200 : 502).json({
     events: result.events,
+    fallbackDate: result.fallbackDate,
+    feeds: result.feeds,
+    multipleSources: result.multipleSources,
     error: result.error,
     updatedAt: new Date().toISOString(),
   });
-});
+};
+
+app.get('/api/personal/calendar', handlePersonalCalendar);
+app.post('/api/personal/calendar', handlePersonalCalendar);
 
 app.get('/api/personal/spotify/now-playing', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -248,19 +269,30 @@ app.post('/api/personal/spotify/control', async (req, res) => {
   res.status(result.status === 400 ? 400 : 200).json(result);
 });
 
-app.get('/api/personal/drive/photos', async (req, res) => {
+const handlePersonalPhotos = async (req: express.Request, res: express.Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const key = readPersonalAccessKey(req);
   if (!isPersonalAuthorized(key)) {
     res.status(401).json({ error: 'Invalid or missing access key.' });
     return;
   }
-  const result = await getPersonalDrivePhotos(key || undefined);
+  const extraAlbumUrls =
+    req.method === 'POST' && Array.isArray(req.body?.albumUrls)
+      ? (req.body.albumUrls as Array<{ url: string; label?: string }>)
+      : [];
+  const result = await getPersonalPhotosMerged({
+    accessKeyParam: key || undefined,
+    extraAlbumUrls,
+  });
   res.status(result.ok ? 200 : 502).json({
     photos: result.photos,
+    albums: result.albums,
     error: result.error,
   });
-});
+};
+
+app.get('/api/personal/drive/photos', handlePersonalPhotos);
+app.post('/api/personal/drive/photos', handlePersonalPhotos);
 
 app.get('/api/personal/drive/image', async (req, res) => {
   if (!isPersonalAuthorized(readPersonalAccessKey(req))) {
@@ -316,8 +348,13 @@ app.post('/api/calendar/ical', async (req, res) => {
       res.status(413).json({ error: 'Calendar feed is too large.' });
       return;
     }
-    const events = parseTodaysEventsFromIcs(text, tzOffsetMinutes, days);
-    res.json({ events, updatedAt: new Date().toISOString() });
+    const rawEvents = parseTodaysEventsFromIcs(text, tzOffsetMinutes, days + 30);
+    const selected = selectCalendarWindowWithFallback(rawEvents, days, tzOffsetMinutes, 30);
+    res.json({
+      events: selected.events,
+      fallbackDate: selected.fallbackDate,
+      updatedAt: new Date().toISOString(),
+    });
   } catch {
     res.status(500).json({ error: 'Unable to fetch calendar feed right now.' });
   } finally {
